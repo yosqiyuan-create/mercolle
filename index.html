@@ -27,6 +27,9 @@
 <main>
   <!-- 取り込み -->
   <section id="tab-import" class="tab">
+    <div id="installCard" class="card" hidden>
+      このアプリをホーム画面に追加できます。<button id="installBtn" class="btn small primary">ホーム画面に追加</button>
+    </div>
     <div id="draftBanner" class="card warn" hidden>
       確認待ちの取り込みがあります。<button id="resumeDraft" class="btn small">確認画面を開く</button>
     </div>
@@ -37,7 +40,7 @@
         <input id="keyword" type="search" placeholder="例：ポケモンカード 151" autocomplete="off">
       </label>
       <a id="openMercari" class="btn primary block" href="https://jp.mercari.com/" target="_blank" rel="noopener">メルカリを開く</a>
-      <p class="hint">検索結果は<b>リスト表示</b>にしてください（グリッド表示は商品名が写りません）。アクションボタン長押しで画面収録を開始→ゆっくりスクロール→もう一度押して停止。</p>
+      <p class="hint">検索結果は<b>リスト表示</b>にしてください（グリッド表示は商品名が写りません）。<br>iPhone：アクションボタン長押しで画面収録を開始→ゆっくりスクロール→もう一度押して停止。<br>Android タブレット：クイック設定の「スクリーンレコード」で録画を開始→ゆっくりスクロール→通知から停止。</p>
     </div>
 
     <div class="card">
@@ -72,8 +75,14 @@
   <!-- 設定 -->
   <section id="tab-settings" class="tab" hidden>
     <div class="card">
+      <h2>この端末の名前</h2>
+      <label class="field">取り込んだデータに記録され、iPhone とタブレットのデータを混ぜた時の目印になります（空欄なら自動）
+        <input id="deviceName" type="text" autocomplete="off">
+      </label>
+    </div>
+    <div class="card">
       <h2>データの書き出し・読み込み</h2>
-      <p class="hint">タブレットや ZimaBoard へ引っ越す時、Muse で解析する時に使います。</p>
+      <p class="hint">iPhone とタブレットでデータをやり取りする時、ZimaBoard へ引っ越す時、Muse で解析する時に使います。読み込むと、同じ記録は上書き、それ以外は追加されます（両方の端末の取り込みを1つにまとめられます）。</p>
       <label class="check"><input id="withImages" type="checkbox" checked> 元画像も含める（ファイルが大きくなります）</label>
       <button id="exportBtn" class="btn primary block">JSON を書き出す</button>
       <input id="importInput" type="file" accept="application/json,.json" hidden>

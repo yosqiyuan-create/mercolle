@@ -3,13 +3,16 @@ import { openVideo, grabFrame, calibrate, detectRows, dHash, hamming, frameSig, 
 import { readItem } from './ocr.js';
 
 const THUMB_T = 4;   // サムネイル dHash（64bit）の許容差（スクロールを戻した時の照合用）
+const DUPE_W = 640;  // 重複として除いた分の画像の幅（戻す時の文字認識にも使う）
 const FINE_T = 3;    // 文字部分の細かい格子の平均差（0〜255）の許容差
 
 function uid() { return Date.now().toString(36) + Math.random().toString(36).slice(2, 8); }
 
 export async function importVideo(file, opts) {
-  const { interval = 0.4, maxWidth = 900, onProgress = () => {}, isCancelled = () => false } = opts || {};
+  const { interval = 0.4, onProgress = () => {}, isCancelled = () => false } = opts || {};
   const vid = await openVideo(file);
+  // 縦長（スマホ・タブレット縦）は幅1000、横長（タブレット横）は幅1400まで縮小して解析
+  const maxWidth = (opts && opts.maxWidth) || (vid.video.videoWidth > vid.video.videoHeight ? 1400 : 1000);
   const canvas = document.createElement('canvas');
   try {
     const dur = vid.duration;
@@ -82,19 +85,20 @@ export async function importVideo(file, opts) {
           curRows.push({ top: r.top, u: match });
           match.seen++;
           match.soldVotes += sold.sold ? 1 : 0;
-          const small = await cropToBlob(canvas, r.row, 0.6, 480);
+          const small = await cropToBlob(canvas, r.row, 0.6, DUPE_W);
           dupes.push({ id: uid(), of: match.id, dist: bestD, t, top: r.top, blob: small, row: r.row, textBox: { x: r.text.x, w: r.text.w }, sold: sold.sold, thumbHash: th, textHash: tx, sharp });
           if (sharp > match.sharp * 1.15) {
             match.sharp = sharp;
-            match.blob = await cropToBlob(canvas, r.row);
+            match.blob = await cropToBlob(canvas, r.row, 0.85, maxWidth);
             match.t = t;
-            match.scale = Math.min(1, 900 / r.row.w);
+            match.scale = Math.min(1, maxWidth / r.row.w);
+            match.textBox = { x: r.text.x, w: r.text.w };
           }
         } else {
           const nu = {
             id: uid(), t, seen: 1, soldVotes: sold.sold ? 1 : 0, soldScore: sold.score,
             thumbHash: th, textHash: tx, sharp, inferred: r.inferred,
-            blob: await cropToBlob(canvas, r.row), scale: Math.min(1, 900 / r.row.w),
+            blob: await cropToBlob(canvas, r.row, 0.85, maxWidth), scale: Math.min(1, maxWidth / r.row.w),
             textBox: { x: r.text.x, w: r.text.w }, fine,
           };
           uniq.push(nu);
@@ -136,6 +140,7 @@ export async function importVideo(file, opts) {
         name: res.name,
         price: res.price,
         priceConf: res.priceConf,
+        priceMismatch: res.priceMismatch,
         sold: u.soldVotes / u.seen >= 0.5,
         soldVotes: u.soldVotes, seen: u.seen,
         blob: u.blob,
@@ -149,7 +154,7 @@ export async function importVideo(file, opts) {
     onProgress({ phase: '完了', ratio: 1 });
     return {
       items, dupes, debugBlob,
-      stats: { frames, skippedStatic, overlapHits, duration: dur, layout: L, interval },
+      stats: { maxWidth, video: { w: vid.video.videoWidth, h: vid.video.videoHeight }, frames, skippedStatic, overlapHits, duration: dur, layout: L, interval },
     };
   } finally {
     vid.close();
@@ -158,11 +163,11 @@ export async function importVideo(file, opts) {
 
 // 重複として除いた出現を、別の商品として戻す（その場で文字認識する）
 export async function restoreDupe(d) {
-  const scale = Math.min(1, 480 / d.row.w);
+  const scale = Math.min(1, DUPE_W / d.row.w);
   const tb = { x: d.textBox.x * scale, w: d.textBox.w * scale };
   const res = await readItem(d.blob, tb);
   return {
-    id: d.id, name: res.name, price: res.price, priceConf: res.priceConf, sold: d.sold,
+    id: d.id, name: res.name, price: res.price, priceConf: res.priceConf, priceMismatch: res.priceMismatch, sold: d.sold,
     soldVotes: d.sold ? 1 : 0, seen: 1, blob: d.blob, thumbHash: d.thumbHash, textHash: d.textHash, raw: res.raw, textBox: tb,
     restored: true,
   };

@@ -1,4 +1,4 @@
-<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=390">
+<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width">
 <style>
 body{margin:0;font-family:"IPAPGothic",sans-serif;background:#fff;color:#222}
 .hdr{position:fixed;top:0;left:0;right:0;height:104px;background:#fff;border-bottom:1px solid #ddd;z-index:2}
@@ -18,7 +18,7 @@ body{margin:0;font-family:"IPAPGothic",sans-serif;background:#fff;color:#222}
 <div class="list" id="L"></div>
 <div class="ftr"></div>
 <script>
-const items=window.ITEMS;
+const items=window.ITEMS;const T=window.THUMB||108;document.head.insertAdjacentHTML('beforeend',`<style>.th{width:${T}px;height:${T}px}.row{height:${T+20}px}</style>`);
 const L=document.getElementById('L');
 items.forEach((it,i)=>{
  const r=document.createElement('div');r.className='row';

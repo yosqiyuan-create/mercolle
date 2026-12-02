@@ -6,6 +6,7 @@ import * as store from './store.js';
 
 const $ = id => document.getElementById(id);
 const VERSION = self.MERCOLLE_VERSION || '?';
+const LS = { get(k, d) { try { return localStorage.getItem(k) ?? d; } catch (_) { return d; } }, set(k, v) { try { localStorage.setItem(k, v); } catch (_) {} } };
 
 // ---------- エラー表示（全文を窓で表示＋全文コピー） ----------
 
@@ -94,6 +95,27 @@ if ('serviceWorker' in navigator) {
   }).catch(e => console.warn('Service Worker 登録失敗', e));
 }
 
+// ---------- 端末名（iPhone とタブレットのデータを JSON でやり取りする時の目印） ----------
+
+function autoDeviceName() {
+  const ua = navigator.userAgent;
+  if (/iPhone/.test(ua)) return 'iPhone';
+  if (/iPad/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1)) return 'iPad';
+  if (/Android/.test(ua)) return /Mobile/.test(ua) ? 'Android' : 'Androidタブレット';
+  return 'PC';
+}
+function deviceName() { return (LS.get('deviceName', '') || '').trim() || autoDeviceName(); }
+
+// ---------- Android 等で「ホーム画面に追加」ボタンを出す ----------
+
+let installEvt = null;
+window.addEventListener('beforeinstallprompt', e => {
+  e.preventDefault();
+  installEvt = e;
+  $('installCard').hidden = false;
+});
+window.addEventListener('appinstalled', () => { $('installCard').hidden = true; installEvt = null; toast('ホーム画面に追加しました'); });
+
 // ---------- タブ ----------
 
 document.querySelectorAll('.tabs button').forEach(b => {
@@ -109,7 +131,6 @@ function switchTab(name) {
 
 // ---------- 取り込みタブ ----------
 
-const LS = { get(k, d) { try { return localStorage.getItem(k) ?? d; } catch (_) { return d; } }, set(k, v) { try { localStorage.setItem(k, v); } catch (_) {} } };
 $('keyword').value = LS.get('keyword', '');
 $('interval').value = LS.get('interval', '0.4');
 $('keyword').addEventListener('input', () => LS.set('keyword', $('keyword').value));
@@ -179,7 +200,7 @@ async function renderCaptures() {
   if (!caps.length) { el.innerHTML = '<p class="hint">まだ取り込みはありません。</p>'; return; }
   el.innerHTML = caps.slice(0, 30).map(c => `
     <div class="cap">
-      <b>${esc(fmtDate(c.capturedAt))}</b> ${c.label ? '「' + esc(c.label) + '」' : ''}<br>
+      <b>${esc(fmtDate(c.capturedAt))}</b> ${c.device ? '<span class="tag">' + esc(c.device) + '</span> ' : ''}${c.label ? '「' + esc(c.label) + '」' : ''}<br>
       保存 ${c.count}件・重複 ${c.dupCount}件${c.soldNow ? `・<b>前回から売れた ${c.soldNow}件</b>` : ''}${c.disappeared && c.disappeared.length ? `・消えた ${c.disappeared.length}件（取り下げ等の可能性）` : ''}
       ${c.disappeared && c.disappeared.length ? `<details><summary class="hint">消えた商品（目安）</summary>${c.disappeared.map(d => `<div class="hint">・${esc(d.name)} ${yen(d.price)}（前回 ${esc(fmtDay(d.lastSeen))}）</div>`).join('')}</details>` : ''}
     </div>`).join('');
@@ -249,7 +270,7 @@ function renderStats() {
 function itemHTML(it) {
   const same = sameMap.get(itemKey(it.name, it.price));
   const sel = selectedId === it.id;
-  const low = it.price === null || (it.priceConf !== undefined && it.priceConf < 60);
+  const low = it.price === null || !!it.priceMismatch;
   return `
   <div class="ritem${sel ? ' sel' : ''}" data-id="${it.id}">
     <div class="rimg" data-act="select"><img loading="lazy" src="${blobURL(it.id, it.blob)}" alt=""></div>
@@ -334,6 +355,7 @@ function editField(card, it, field) {
       const digits = input.value.normalize('NFKC').replace(/[^\d]/g, '');
       it.price = digits ? parseInt(digits, 10) : null;
       it.priceConf = 100;
+      it.priceMismatch = false;
     } else {
       it.name = input.value.trim();
     }
@@ -406,6 +428,7 @@ $('reviewSave').onclick = async () => {
       items: draft.items,
       label: draft.label,
       videoName: draft.videoName,
+      device: deviceName(),
       dupCount: draft.dupes.length,
     });
     await db.del('meta', 'draft');
@@ -454,7 +477,7 @@ async function renderData() {
         <div class="obs" data-id="${it.id}">
           <img alt="" data-img="${it.imageId}">
           <div>
-            <div>${esc(fmtDate(it.capturedAt))} ${it.label ? '「' + esc(it.label) + '」' : ''}</div>
+            <div>${esc(fmtDate(it.capturedAt))} ${it.device ? '<span class="tag">' + esc(it.device) + '</span> ' : ''}${it.label ? '「' + esc(it.label) + '」' : ''}</div>
             <div><b>${esc(yen(it.price))}</b> ${it.sold ? '<span class="tag sold">SOLD</span>' : '<span class="tag">販売中</span>'} ${changeLabel(it)}</div>
             <button class="btn danger small obsdel">この記録を削除</button>
           </div>
@@ -486,7 +509,8 @@ $('groups').addEventListener('click', async ev => {
 async function renderStorage() {
   const items = await db.getAll('items');
   const caps = await db.getAll('captures');
-  let s = `保存件数 ${items.length}件・取り込み ${caps.length}回`;
+  const devs = [...new Set(items.map(i => i.device).filter(Boolean))];
+  let s = `この端末：${esc(deviceName())}<br>保存件数 ${items.length}件・取り込み ${caps.length}回${devs.length ? '（' + devs.map(esc).join('・') + ' の分を含む）' : ''}`;
   try {
     if (navigator.storage && navigator.storage.estimate) {
       const est = await navigator.storage.estimate();
@@ -502,9 +526,10 @@ async function renderStorage() {
 
 $('exportBtn').onclick = async () => {
   try {
-    const blob = await store.exportJSON({ withImages: $('withImages').checked });
+    const blob = await store.exportJSON({ withImages: $('withImages').checked, device: deviceName() });
     const d = new Date();
-    const name = `mercolle-${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}.json`;
+    const dn = deviceName().replace(/[^\w\u3040-\u30ff\u4e00-\u9fff-]/g, '');
+    const name = `mercolle-${dn}-${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}.json`;
     const file = new File([blob], name, { type: 'application/json' });
     if (navigator.canShare && navigator.canShare({ files: [file] })) {
       try { await navigator.share({ files: [file], title: name }); return; }
@@ -536,6 +561,18 @@ $('wipeYes').onclick = async () => {
   $('wipeConfirm').hidden = true;
   toast('全データを削除しました');
   renderStorage();
+};
+
+$('deviceName').value = LS.get('deviceName', '');
+$('deviceName').placeholder = autoDeviceName();
+$('deviceName').addEventListener('change', () => { LS.set('deviceName', $('deviceName').value.trim()); renderStorage(); });
+
+$('installBtn').onclick = async () => {
+  if (!installEvt) return;
+  installEvt.prompt();
+  try { await installEvt.userChoice; } catch (_) {}
+  installEvt = null;
+  $('installCard').hidden = true;
 };
 
 // ---------- 起動 ----------

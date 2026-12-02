@@ -130,17 +130,17 @@ export function calibrate(imgs) {
   }
   // サムネイル列：左端から最初に内容が濃くなる所 〜 濃さが落ちる所
   let x0 = -1;
-  for (let x = 0; x < w * 0.3; x++) if (avg[x] > 0.25) { x0 = x; break; }
+  for (let x = 0; x < w * 0.5; x++) if (avg[x] > 0.25) { x0 = x; break; }
   let x1 = -1;
   if (x0 >= 0) {
     let peak = 0;
-    for (let x = x0; x < Math.min(w, x0 + w * 0.12); x++) peak = Math.max(peak, avg[x]);
-    for (let x = Math.round(x0 + w * 0.08); x < w * 0.6; x++) {
+    for (let x = x0; x < Math.min(w, x0 + w * 0.06); x++) peak = Math.max(peak, avg[x]);
+    for (let x = Math.round(x0 + w * 0.03); x < w * 0.7; x++) {
       if (avg[x] < peak * 0.5 && avg[x + 1] < peak * 0.5 && avg[x + 2] < peak * 0.5) { x1 = x; break; }
     }
   }
   let layoutGuessed = false;
-  if (x0 < 0 || x1 < 0 || x1 - x0 < w * 0.12 || x1 - x0 > w * 0.48) {
+  if (x0 < 0 || x1 < 0 || x1 - x0 < w * 0.04 || x1 - x0 > w * 0.48) {
     x0 = Math.round(w * 0.04); x1 = Math.round(w * 0.30); layoutGuessed = true;
   }
   const tw = x1 - x0;
@@ -204,16 +204,25 @@ export function detectRows(img, L) {
     }
   }
   const pad = Math.max(0, Math.round((L.P - L.H) / 2));
+  const tx = Math.min(w - 10, L.x1 + Math.max(3, Math.round(tw * 0.03)));
   const rows = [];
   for (const t of filled) {
     const ry = t.top - pad, rh = L.H + pad * 2;
     if (ry < 0 || ry + rh > h) continue;
+    // 行の右端：内容のある一番右の列まで（横長の画面で、確認画面の画像が空白だらけにならないように）
+    let right = 0;
+    for (let y = t.top; y < t.top + L.H; y += 2) {
+      const r0 = y * w;
+      for (let x = w - 1; x > right; x--) if (mask[r0 + x]) { right = x; break; }
+    }
+    const rw = Math.min(w, Math.max(L.x1 + Math.round(w * 0.3), right + Math.round(w * 0.03)));
     rows.push({
       top: t.top,
       inferred: t.inferred,
       thumb: { x: L.x0, y: t.top, w: tw, h: L.H },
-      row: { x: 0, y: ry, w, h: rh },
-      text: { x: Math.min(w - 10, L.x1 + Math.round(w * 0.02)), y: ry, w: Math.max(10, w - L.x1 - Math.round(w * 0.04)), h: rh },
+      row: { x: 0, y: ry, w: rw, h: rh },
+      // 文字の範囲：サムネイルのすぐ右から（画面幅の割合で空けると、タブレットでは先頭の文字が欠ける）
+      text: { x: tx, y: ry, w: Math.max(10, rw - tx), h: rh },
     });
   }
   return { rows, bg };

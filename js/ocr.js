@@ -88,6 +88,7 @@ export async function readItem(rowBlob, textBox, onStatus) {
   const parsed = parseLines(lines);
   let price = parsed.price;
   let priceConf = parsed.priceLine ? parsed.priceLine.conf : 0;
+  let priceMismatch = false;
   // 価格行だけを数字限定でもう一度読む（桁の読み間違い対策）
   if (parsed.priceLine) {
     const b = parsed.priceLine.bbox;
@@ -102,11 +103,11 @@ export async function readItem(rowBlob, textBox, onStatus) {
     const v = priceFromText(r2.data.text);
     if (v !== null) {
       // 2回の読みが食い違う場合は、確認画面で注意を出す
-      if (price !== null && v !== price) priceConf = Math.min(priceConf, 40);
+      if (price !== null && v !== price) { priceConf = Math.min(priceConf, 40); priceMismatch = true; }
       else priceConf = Math.max(priceConf, r2.data.confidence);
       price = v;
     }
     await w.setParameters({ tessedit_pageseg_mode: '6', tessedit_char_whitelist: '' });
   }
-  return { name: parsed.name, price, priceConf, raw: r.data.text };
+  return { name: parsed.name, price, priceConf, priceMismatch, raw: r.data.text };
 }

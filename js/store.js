@@ -16,7 +16,7 @@ export async function latestByKey() {
 }
 
 // 確認画面で確定した下書きを保存する
-export async function saveCapture({ items, label, videoName, dupCount, capturedAt }) {
+export async function saveCapture({ items, label, videoName, dupCount, capturedAt, device }) {
   const now = capturedAt || new Date().toISOString();
   const captureId = uid();
   const lbl = (label || '').trim();
@@ -40,7 +40,7 @@ export async function saveCapture({ items, label, videoName, dupCount, capturedA
     const imageId = 'img_' + id;
     const rec = {
       id, key, name: d.name, price: d.price, sold: !!d.sold,
-      capturedAt: now, captureId, label: lbl, imageId,
+      capturedAt: now, captureId, label: lbl, imageId, device: device || '',
       thumbHash: d.thumbHash || null,
       listingId: prev ? (prev.listingId || prev.id) : id,
       prevId: prev ? prev.id : null,
@@ -82,7 +82,7 @@ export async function saveCapture({ items, label, videoName, dupCount, capturedA
     }
   }
   const cap = {
-    id: captureId, capturedAt: now, label: lbl, videoName: videoName || '',
+    id: captureId, capturedAt: now, label: lbl, videoName: videoName || '', device: device || '',
     count: items.length, dupCount: dupCount || 0, soldNow, disappeared,
   };
   ops.push({ store: 'captures', value: cap });
@@ -173,11 +173,11 @@ function base64ToBlob(b64, type) {
   return new Blob([u], { type: type || 'image/jpeg' });
 }
 
-export async function exportJSON({ withImages }) {
+export async function exportJSON({ withImages, device }) {
   const [items, caps] = await Promise.all([db.getAll('items'), db.getAll('captures')]);
   const out = {
-    app: 'mercolle', format: 1, exportedAt: new Date().toISOString(),
-    note: '価格は円（整数）。sold=true は SOLD 表示あり。soldWindow は「前回未販売→今回SOLD」の間に売れた期間。gone は前回あって今回見当たらない（取り下げ等の可能性、目安）。',
+    app: 'mercolle', format: 1, exportedAt: new Date().toISOString(), exportedFrom: device || '',
+    note: '価格は円（整数）。sold=true は SOLD 表示あり。soldWindow は「前回未販売→今回SOLD」の間に売れた期間。gone は前回あって今回見当たらない（取り下げ等の可能性、目安）。device は取り込んだ端末。',
     captures: caps, items,
   };
   if (withImages) {

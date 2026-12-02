@@ -5,6 +5,8 @@ import http from 'http'; import fs from 'fs'; import path from 'path';
 const root = path.resolve('.');
 const video = process.argv[2];
 const shots = process.argv[3] || '.';
+// 4番目の引数でアプリ側の画面サイズ（例 1280x800 でタブレット横）
+const [vw, vh] = (process.argv[4] || '390x844').split('x').map(Number);
 const expected = JSON.parse(fs.readFileSync(path.join(path.dirname(video), 'expected.json'), 'utf8'));
 const types = { '.html':'text/html','.js':'text/javascript','.mjs':'text/javascript','.css':'text/css','.json':'application/json','.webmanifest':'application/manifest+json','.png':'image/png','.gz':'application/gzip','.wasm':'application/wasm' };
 const srv = http.createServer((q, s) => {
@@ -15,7 +17,7 @@ const srv = http.createServer((q, s) => {
 }).listen(0);
 const url = `http://localhost:${srv.address().port}/`;
 const b = await chromium.launch();
-const ctx = await b.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 1 });
+const ctx = await b.newContext({ viewport: { width: vw, height: vh }, deviceScaleFactor: 1 });
 const p = await ctx.newPage();
 const errors = [];
 p.on('pageerror', e => errors.push(String(e)));
