@@ -60,17 +60,77 @@ function fmtDay(iso) { if (!iso) return '—'; const d = new Date(iso); return `
 $('ver').textContent = 'v' + VERSION;
 
 let waitingSW = null;
-let updateRequested = false; // 「更新」ボタンを押した時だけ再読み込みする（初回インストール時の再読み込みで処理が中断されないように）
+let swReg = null;
+let updateRequested = false; // 「更新」を押した時だけ再読み込みする（初回インストール時の再読み込みで処理が中断されないように）
+const upBtn = $('updateBtn');
+
+function setUpBtn(text, mode) {
+  upBtn.textContent = text;
+  upBtn.classList.toggle('ready', mode === 'ready');
+  upBtn.disabled = mode === 'busy';
+}
+
+// 新しい版が届いて待機中の時は、ボタンを目立たせる
 function showUpdate(sw) {
   waitingSW = sw;
-  $('updateBtn').hidden = false;
+  setUpBtn('新しい版に更新', 'ready');
 }
-$('updateBtn').onclick = () => {
-  if (!waitingSW) { location.reload(); return; }
+
+// 公開中の最新版の番号を調べる（sw.js はキャッシュされないので、常にサーバーの最新が返る）
+async function latestVersion() {
+  const r = await fetch('sw.js?check=' + Date.now(), { cache: 'no-store' });
+  if (!r.ok) throw new Error(`最新版の確認に失敗しました（HTTP ${r.status}）`);
+  const m = (await r.text()).match(/const VERSION = '([^']+)'/);
+  if (!m) throw new Error('最新版の番号を読み取れませんでした');
+  return m[1];
+}
+
+function applyWaiting() {
   updateRequested = true;
-  $('updateBtn').disabled = true;
-  $('updateBtn').textContent = '更新中…';
+  setUpBtn('更新中…', 'busy');
   waitingSW.postMessage({ type: 'SKIP_WAITING' });
+  // 念のため、切り替わらない時は数秒後に再読み込み
+  setTimeout(() => location.reload(), 4000);
+}
+
+function waitForWaiting(reg, ms) {
+  return new Promise(resolve => {
+    const t0 = Date.now();
+    const tick = () => {
+      if (reg.waiting) return resolve(reg.waiting);
+      if (Date.now() - t0 > ms) return resolve(null);
+      setTimeout(tick, 300);
+    };
+    tick();
+  });
+}
+
+// 「更新」ボタン：新しい版があるか確認し、あればボタン1つで最新化する
+upBtn.onclick = async () => {
+  if (waitingSW) { applyWaiting(); return; }
+  setUpBtn('確認中…', 'busy');
+  try {
+    if (!navigator.onLine) { toast('ネットに繋がっていないため確認できません'); setUpBtn('更新'); return; }
+    const latest = await latestVersion();
+    if (swReg) { try { await swReg.update(); } catch (_) {} }
+    if (latest === VERSION) {
+      toast(`最新です（v${VERSION}）`);
+      setUpBtn('更新');
+      return;
+    }
+    toast(`新しい版 v${latest} を読み込んでいます…`, 6000);
+    const w = swReg ? await waitForWaiting(swReg, 20000) : null;
+    if (w) { waitingSW = w; applyWaiting(); return; }
+    // Service Worker 経由で切り替わらない時は、古い保存ファイルを消して読み直す（データは消えません）
+    updateRequested = true;
+    const keys = await caches.keys();
+    await Promise.all(keys.filter(k => k.startsWith('mercolle-')).map(k => caches.delete(k)));
+    if (swReg) { try { await swReg.unregister(); } catch (_) {} }
+    location.reload();
+  } catch (e) {
+    setUpBtn('更新');
+    showError(e, '更新の確認中のエラー');
+  }
 };
 
 if ('serviceWorker' in navigator) {
@@ -81,6 +141,7 @@ if ('serviceWorker' in navigator) {
     location.reload();
   });
   navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then(reg => {
+    swReg = reg;
     if (reg.waiting && navigator.serviceWorker.controller) showUpdate(reg.waiting);
     reg.addEventListener('updatefound', () => {
       const sw = reg.installing;

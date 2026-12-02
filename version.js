@@ -1,2 +1,2 @@
 // バージョン番号（ここだけを書き換えれば、画面表示と更新判定の両方に反映されます）
-self.MERCOLLE_VERSION = '1.1.0';
+self.MERCOLLE_VERSION = '1.2.0';

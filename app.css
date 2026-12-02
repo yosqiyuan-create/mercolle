@@ -19,7 +19,9 @@ h2 { font-size: 17px; margin: 0 0 10px; }
 .appname { font-weight: 800; font-size: 20px; color: var(--accent); }
 .by { font-size: 13px; color: var(--muted); }
 .ver { font-size: 12px; color: var(--muted); border: 1px solid var(--line); border-radius: 10px; padding: 0 6px; }
-.update { background: var(--ok); color: #fff; border: 0; border-radius: 16px; padding: 6px 12px; font-weight: 700; }
+.update { flex: none; white-space: nowrap; background: var(--card); color: var(--ok); border: 1.5px solid var(--ok); border-radius: 16px; padding: 6px 14px; font-weight: 700; }
+.update.ready { background: var(--ok); color: #fff; }
+.update:disabled { opacity: .6; }
 
 main { max-width: 1100px; margin: 0 auto; padding: 12px 16px; }
 .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 14px; margin-bottom: 12px; }
