@@ -3,6 +3,7 @@ import * as db from './db.js';
 import { importVideo, restoreDupe } from './importer.js';
 import { itemKey, yen } from './parse.js';
 import * as store from './store.js';
+import * as shots from './shotlist.js';
 
 const $ = id => document.getElementById(id);
 const VERSION = self.MERCOLLE_VERSION || '?';
@@ -188,6 +189,7 @@ function switchTab(name) {
   if (name === 'data') renderData();
   if (name === 'settings') renderStorage();
   if (name === 'import') renderCaptures();
+  if (name === 'shots') renderShots();
 }
 
 // ---------- 取り込みタブ ----------
@@ -257,6 +259,8 @@ async function runImport(file) {
 
 async function renderCaptures() {
   const caps = await store.captures();
+  // まだ取り込みが無い間は「作業の順番」を開いておく
+  if (!caps.length && !renderCaptures.opened) { $('howto').open = true; renderCaptures.opened = true; }
   const el = $('captureList');
   if (!caps.length) { el.innerHTML = '<p class="hint">まだ取り込みはありません。</p>'; return; }
   el.innerHTML = caps.slice(0, 30).map(c => `
@@ -485,7 +489,7 @@ $('reviewSave').onclick = async () => {
   b.dataset.armed = '';
   b.disabled = true;
   try {
-    const { capture } = await store.saveCapture({
+    const { capture, saved } = await store.saveCapture({
       items: draft.items,
       label: draft.label,
       videoName: draft.videoName,
@@ -497,7 +501,11 @@ $('reviewSave').onclick = async () => {
     let msg = `${capture.count}件を保存しました`;
     if (capture.soldNow) msg += `・前回から売れた ${capture.soldNow}件`;
     if (capture.disappeared.length) msg += `・消えた ${capture.disappeared.length}件`;
-    toast(msg, 4000);
+    try {
+      const done = await shots.autoCheck(capture, saved);
+      if (done.length) msg += `・撮る物リスト「${done.join('」「')}」を撮影済みにしました`;
+    } catch (e) { console.warn(e); }
+    toast(msg, 5000);
   } catch (e) {
     showError(e, '保存中のエラー');
   } finally {
@@ -636,6 +644,102 @@ $('installBtn').onclick = async () => {
   $('installCard').hidden = true;
 };
 
+// ---------- 撮る物リスト ----------
+
+let shotState = { lists: [], currentId: null };
+
+function mercariSearchURL(term) { return 'https://jp.mercari.com/search?keyword=' + encodeURIComponent(term); }
+
+async function renderShots() {
+  shotState = await shots.loadAll();
+  const st = shotState;
+  const sel = $('shotSelect');
+  sel.innerHTML = st.lists.map(l => `<option value="${esc(l.id)}"${l.id === st.currentId ? ' selected' : ''}>${esc(l.title)}${l.id === st.currentId ? '（表示中）' : ''}</option>`).join('');
+  sel.parentElement.hidden = st.lists.length < 2;
+  const l = st.lists.find(x => x.id === st.currentId);
+  $('shotDelete').parentElement.hidden = !l;
+  if (!l) {
+    $('shotTitle').textContent = '撮る物リスト';
+    $('shotIntro').innerHTML = 'リストがありません。下の「新しいリストを貼り付け」から追加してください。';
+    $('shotProgress').innerHTML = '';
+    $('shotSections').innerHTML = '';
+    return;
+  }
+  const checks = l.checks || {};
+  const all = l.sections.flatMap(s => s.items);
+  const doneN = all.filter(it => shots.isChecked(checks[shots.termKey(it.term)])).length;
+  $('shotTitle').textContent = l.title;
+  $('shotIntro').innerHTML = (l.intro || []).map(t => `<p>${esc(t)}</p>`).join('');
+  $('shotProgress').innerHTML = `撮影済み <b>${doneN}</b> / ${all.length}件　<span class="hint">検索語をタップするとメルカリの検索結果が開きます（検索ワードも取り込みタブに入ります）</span>`;
+  // 「撮る時の決まり」は撮る前に目に入るよう、撮る物より先に表示する
+  const isRuleSec = s => !s.items.length && /決まり|ルール|撮り方/.test(s.heading);
+  const ordered = [...l.sections.filter(isRuleSec), ...l.sections.filter(s => !isRuleSec(s))];
+  $('shotSections').innerHTML = ordered.map(s => {
+    if (!s.items.length) {
+      const isRule = /決まり|ルール|撮り方/.test(s.heading);
+      return `<div class="card shotsec${isRule ? ' rulecard' : ''}"><h2>${esc(s.heading)}</h2><ul class="rules">${s.notes.map(n => `<li>${esc(n)}</li>`).join('')}</ul></div>`;
+    }
+    return `<div class="card shotsec"><h2>${esc(s.heading)}</h2>
+      ${s.notes.length ? `<ul class="rules">${s.notes.map(n => `<li>${esc(n)}</li>`).join('')}</ul>` : ''}
+      ${s.items.map(it => {
+        const c = checks[shots.termKey(it.term)];
+        const on = shots.isChecked(c);
+        let stat = '<div class="shotstat none">まだ撮っていません</div>';
+        if (on && c.auto) stat = `<div class="shotstat">✓ 取り込み済み ${esc(fmtDay(c.auto.at))}（${c.auto.captures}回・${c.auto.items}件・SOLD ${c.auto.sold}件）${c.manual ? '' : ''}</div>`;
+        else if (on) stat = `<div class="shotstat">✓ 撮影済み（手動）${c.at ? esc(fmtDay(c.at)) : ''}</div>`;
+        return `<div class="shotitem" data-term="${esc(it.term)}">
+          <button class="chk${on ? ' on' : ''}" data-act="chk" aria-label="撮影済みの印">✓</button>
+          <div>
+            <a class="term" data-act="open" href="${esc(mercariSearchURL(it.term))}" target="_blank" rel="noopener">${it.no ? it.no + '. ' : ''}${esc(it.term)}</a>
+            ${it.note ? `<div class="shotnote">${esc(it.note)}</div>` : ''}
+            ${stat}
+          </div>
+        </div>`;
+      }).join('')}
+    </div>`;
+  }).join('');
+}
+
+$('shotSections').addEventListener('click', async ev => {
+  const row = ev.target.closest('.shotitem');
+  if (!row) return;
+  const act = ev.target.closest('[data-act]')?.dataset.act;
+  const term = row.dataset.term;
+  if (act === 'open') {
+    // メルカリを開くだけ（本人が見る）。検索ワードを取り込みタブにも入れておき、取り込み時の突き合わせに使う
+    $('keyword').value = term;
+    LS.set('keyword', term);
+    return;
+  }
+  if (act === 'chk') {
+    await shots.toggleManual(shotState.currentId, term);
+    renderShots();
+  }
+});
+
+$('shotSelect').onchange = async () => { await shots.setCurrent($('shotSelect').value); renderShots(); };
+
+async function pasteList(mode) {
+  const t = $('shotPaste').value.trim();
+  if (!t) { toast('リストの文章を貼り付けてください'); return; }
+  try {
+    await shots.addList(t, mode);
+    $('shotPaste').value = '';
+    toast(mode === 'replace' ? 'リストを置き換えました' : '新しいリストを追加しました');
+    renderShots();
+    window.scrollTo(0, 0);
+  } catch (e) { showError(e, 'リストの読み取りエラー'); }
+}
+$('shotAdd').onclick = () => pasteList('add');
+$('shotReplace').onclick = () => pasteList('replace');
+$('shotDelete').onclick = () => { $('shotDeleteConfirm').hidden = !$('shotDeleteConfirm').hidden; };
+$('shotDeleteYes').onclick = async () => {
+  await shots.deleteList(shotState.currentId);
+  $('shotDeleteConfirm').hidden = true;
+  toast('リストを削除しました');
+  renderShots();
+};
+
 // ---------- 起動 ----------
 
 (async () => {
@@ -644,10 +748,11 @@ $('installBtn').onclick = async () => {
     if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
     await loadDraft();
     await renderCaptures();
+    await shots.ensureDefault();
   } catch (e) {
     showError(e, '起動時のエラー');
   }
 })();
 
 // テスト用（自動テストから取り込みを呼ぶため）
-window.__mercolle = { runImport, store, db, get draft() { return draft; } };
+window.__mercolle = { runImport, store, db, shots, get draft() { return draft; } };

@@ -16,9 +16,13 @@ await p.goto('file://'+path.resolve('tools/mock-list.html'));
 const dir = fs.mkdtempSync('/tmp/claude-0/-home-user/f2ee9fcc-c6b1-52a9-a14d-02516ccf8ddd/scratchpad/frames-');
 let f=0;
 const max = await p.evaluate(()=>document.body.scrollHeight-innerHeight);
+// 録画の最初と最後に写るコントロールセンター（暗い背景に四角いボタン）の模型
+const cc = async () => { await p.evaluate(() => { const d = document.createElement('div'); d.id = 'cc'; d.style.cssText = 'position:fixed;inset:0;z-index:9;background:#2a2a30;display:grid;grid-template-columns:repeat(4,1fr);gap:16px;padding:120px 24px;align-content:start'; for (let i = 0; i < 16; i++) { const b = document.createElement('div'); b.style.cssText = 'aspect-ratio:1;border-radius:18px;background:' + (i % 3 ? '#55555d' : '#e8e8ee'); d.appendChild(b); } document.body.appendChild(d); }); for (let k = 0; k < 8; k++) await p.screenshot({path:`${dir}/${String(f++).padStart(4,'0')}.png`}); await p.evaluate(() => document.getElementById('cc').remove()); };
+await cc();
 for(let k=0;k<6;k++) await p.screenshot({path:`${dir}/${String(f++).padStart(4,'0')}.png`});
 for(let y=0;y<=max;y+=Math.round(VP.height/47)){ await p.evaluate(y=>scrollTo(0,y),y); await p.screenshot({path:`${dir}/${String(f++).padStart(4,'0')}.png`}); }
 for(let k=0;k<6;k++) await p.screenshot({path:`${dir}/${String(f++).padStart(4,'0')}.png`});
+await cc();
 await b.close();
 const codec = out.endsWith(".webm") ? "-c:v libvpx-vp9 -b:v 2M" : "-c:v libx264";
 execSync(`ffmpeg -y -loglevel error -framerate 15 -i ${dir}/%04d.png ${codec} -pix_fmt yuv420p -vf scale=${VP.outW}:-2 ${out}`);

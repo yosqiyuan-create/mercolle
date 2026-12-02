@@ -30,6 +30,22 @@
     <div id="installCard" class="card" hidden>
       このアプリをホーム画面に追加できます。<button id="installBtn" class="btn small primary">ホーム画面に追加</button>
     </div>
+    <details id="howto" class="card howto">
+      <summary><b>作業の順番</b>（メルコレは「撮る」のではなく「読み取って溜める」アプリです）</summary>
+      <ol>
+        <li>メルカリで調べたい物を検索し、表示を<b>「リスト表示」</b>に切り替える（グリッド表示は商品名が写らないので使わない）</li>
+        <li><b>コントロールセンター</b>から画面収録を開始する（右上から下にスワイプ→二重丸のボタン。3秒後に開始）</li>
+        <li>メルカリの画面に戻って、<b>ゆっくり</b>スクロールして一覧を流す</li>
+        <li>画面収録を停止する（録画ボタンをもう一度タップ、または画面上の赤い表示→「停止」。動画は写真アプリに保存）</li>
+        <li>その動画をメルコレの「録画動画を選ぶ」で取り込むと、読み取りが始まる</li>
+        <li>確認画面で照合してから保存する</li>
+      </ol>
+      <details class="hint">
+        <summary>コントロールセンターに「画面収録」が無い時</summary>
+        <p>画面の右上から下にスワイプしてコントロールセンターを出す → 何も無い所を長押し →「コントロールを追加」→「画面収録」を選ぶ。（アクションボタンには画面収録を割り当てられません）</p>
+        <p>Android タブレットは、画面上端から2回下にスワイプしたクイック設定の「スクリーンレコード」を使います。</p>
+      </details>
+    </details>
     <div id="draftBanner" class="card warn" hidden>
       確認待ちの取り込みがあります。<button id="resumeDraft" class="btn small">確認画面を開く</button>
     </div>
@@ -40,7 +56,7 @@
         <input id="keyword" type="search" placeholder="例：ポケモンカード 151" autocomplete="off">
       </label>
       <a id="openMercari" class="btn primary block" href="https://jp.mercari.com/" target="_blank" rel="noopener">メルカリを開く</a>
-      <p class="hint">検索結果は<b>リスト表示</b>にしてください（グリッド表示は商品名が写りません）。<br>iPhone：アクションボタン長押しで画面収録を開始→ゆっくりスクロール→もう一度押して停止。<br>Android タブレット：クイック設定の「スクリーンレコード」で録画を開始→ゆっくりスクロール→通知から停止。</p>
+      <p class="hint">検索結果は<b>リスト表示</b>にしてください（グリッド表示は商品名が写りません）。<br>iPhone：コントロールセンターの画面収録ボタン（二重丸）で録画開始→ゆっくりスクロール→もう一度タップで停止。<br>Android タブレット：クイック設定の「スクリーンレコード」で録画開始→ゆっくりスクロール→通知から停止。</p>
     </div>
 
     <div class="card">
@@ -60,6 +76,33 @@
     <div class="card">
       <h2>取り込みの履歴</h2>
       <div id="captureList" class="list"></div>
+    </div>
+  </section>
+
+  <!-- 撮る物リスト -->
+  <section id="tab-shots" class="tab" hidden>
+    <div class="card">
+      <div class="shothead">
+        <select id="shotSelect" aria-label="リストを選ぶ"></select>
+      </div>
+      <h2 id="shotTitle">撮る物リスト</h2>
+      <div id="shotIntro" class="hint"></div>
+      <div id="shotProgress" class="totals"></div>
+    </div>
+    <div id="shotSections"></div>
+    <details class="card">
+      <summary><b>新しいリストを貼り付け</b>（Muse から届いたリスト）</summary>
+      <p class="hint">Muse のリストの文章をそのまま貼り付けてください。「## 見出し」で区切り、「1. 検索語 — メモ」の行を撮る物として読み取ります。前のリストは消えずに残り、上の選択欄から見られます。</p>
+      <textarea id="shotPaste" rows="8" placeholder="# 撮る物リスト 第2回 …"></textarea>
+      <button id="shotAdd" class="btn primary block">新しいリストとして追加</button>
+      <button id="shotReplace" class="btn block">表示中のリストを置き換え（撮影済みは引き継ぎ）</button>
+    </details>
+    <div class="card">
+      <button id="shotDelete" class="btn danger block">表示中のリストを削除</button>
+      <div id="shotDeleteConfirm" hidden>
+        <p class="hint">このリストと撮影済みの印を削除します。取り込んだ相場データは消えません。</p>
+        <button id="shotDeleteYes" class="btn danger block">削除を確定</button>
+      </div>
     </div>
   </section>
 
@@ -105,6 +148,7 @@
 
 <nav class="tabs">
   <button data-tab="import" class="on">取り込み</button>
+  <button data-tab="shots">撮る物</button>
   <button data-tab="data">データ</button>
   <button data-tab="settings">設定</button>
 </nav>

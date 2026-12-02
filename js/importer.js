@@ -32,7 +32,7 @@ export async function importVideo(file, opts) {
     // 2) 全フレームを走査して商品行を集める
     const uniq = [];      // 重複を除いた商品
     const dupes = [];     // 重複として除いた出現（黙って消さないため記録）
-    let frames = 0, skippedStatic = 0, prevSig = null, prevProf = null, prevRows = null, overlapHits = 0;
+    let frames = 0, skippedStatic = 0, skippedOther = 0, prevSig = null, prevProf = null, prevRows = null, overlapHits = 0;
     let debug = null;
     const times = [];
     for (let t = 0; t < dur; t += interval) times.push(t);
@@ -45,7 +45,11 @@ export async function importVideo(file, opts) {
       const sig = frameSig(img);
       if (prevSig && sigDiff(sig, prevSig) < 0.8) { skippedStatic++; continue; }
       prevSig = sig;
-      const { rows } = detectRows(img, L);
+      const det = detectRows(img, L);
+      // 背景色がメルカリの一覧と大きく違うフレーム（録画の最初と最後に写るコントロールセンター等）は読み飛ばす
+      const bgDiff = Math.abs(det.bg[0] - L.bg[0]) + Math.abs(det.bg[1] - L.bg[1]) + Math.abs(det.bg[2] - L.bg[2]);
+      if (bgDiff > 60) { skippedOther++; prevProf = null; prevRows = null; continue; }
+      const { rows } = det;
       const prof = scrollProfile(img, L);
       const shift = prevProf ? estimateShift(prevProf, prof) : null;
       prevProf = prof;
@@ -154,7 +158,7 @@ export async function importVideo(file, opts) {
     onProgress({ phase: '完了', ratio: 1 });
     return {
       items, dupes, debugBlob,
-      stats: { maxWidth, video: { w: vid.video.videoWidth, h: vid.video.videoHeight }, frames, skippedStatic, overlapHits, duration: dur, layout: L, interval },
+      stats: { maxWidth, video: { w: vid.video.videoWidth, h: vid.video.videoHeight }, frames, skippedStatic, skippedOther, overlapHits, duration: dur, layout: L, interval },
     };
   } finally {
     vid.close();

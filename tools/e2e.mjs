@@ -23,6 +23,17 @@ const errors = [];
 p.on('pageerror', e => errors.push(String(e)));
 p.on('console', m => { if (m.type() === 'error') errors.push(m.text()); });
 await p.goto(url);
+// 撮る物リスト：同梱の第1回が入っている事、貼り付けで追加できる事
+await p.click('.tabs button[data-tab="shots"]');
+await p.waitForSelector('.shotitem');
+console.log('撮る物リスト:', await p.textContent('#shotTitle'), '/', await p.locator('.shotitem').count(), '件 /', (await p.textContent('#shotProgress')).split('　')[0]);
+await p.screenshot({ path: path.join(shots, 'shots.png'), fullPage: true });
+await p.click('text=新しいリストを貼り付け');
+await p.fill('#shotPaste', '# 撮る物リスト テスト\n## 優先A\n1. ポケモンカード — テスト用\n2. 腕時計 — 未撮影のまま\n## 撮る時の決まり\n- ゆっくりスクロール');
+await p.click('#shotAdd');
+await p.waitForFunction(() => document.getElementById('shotTitle').textContent === '撮る物リスト テスト');
+console.log('貼り付け後のリスト数:', await p.locator('#shotSelect option').count());
+await p.click('.tabs button[data-tab="import"]');
 await p.fill('#keyword', 'ポケモンカード');
 const t0 = Date.now();
 await p.setInputFiles('#videoInput', video);
@@ -64,6 +75,13 @@ await p.waitForTimeout(800);
 const totals = await p.textContent('#totals');
 console.log('再読み込み後:', totals);
 await p.screenshot({ path: path.join(shots, 'data.png') });
+await p.click('.tabs button[data-tab="shots"]');
+await p.waitForTimeout(500);
+console.log('取り込み後の撮る物:', (await p.textContent('#shotProgress')).split('　')[0], '/', await p.locator('.shotitem .shotstat:not(.none)').first().textContent());
+// 手動チェックの切り替え
+await p.click('.shotitem:nth-of-type(2) .chk');
+await p.waitForTimeout(300);
+console.log('手動チェック後:', (await p.textContent('#shotProgress')).split('　')[0]);
 // ２回目の取り込み（同じ動画）で「同じ品の可能性」が出るか
 await p.click('.tabs button[data-tab="import"]');
 await p.setInputFiles('#videoInput', video);
