@@ -1,0 +1,377 @@
+// 画面録画からのフレーム切り出し、商品行の検出、ハッシュ、SOLD 判定。
+// すべて端末内（ブラウザ内）で処理する。外部への通信は一切しない。
+
+// ---------- 動画 → フレーム ----------
+
+export async function openVideo(file) {
+  const url = URL.createObjectURL(file);
+  const video = document.createElement('video');
+  video.muted = true;
+  video.playsInline = true;
+  video.setAttribute('playsinline', '');
+  video.setAttribute('muted', '');
+  video.preload = 'auto';
+  video.src = url;
+  await new Promise((resolve, reject) => {
+    const to = setTimeout(() => reject(new Error('動画の読み込みがタイムアウトしました（30秒）。形式に対応していない可能性があります。')), 30000);
+    video.onloadedmetadata = () => { clearTimeout(to); resolve(); };
+    video.onerror = () => { clearTimeout(to); reject(new Error('動画を読み込めませんでした: ' + (video.error ? `code ${video.error.code} ${video.error.message || ''}` : '不明なエラー'))); };
+  });
+  // iOS Safari は一度再生しないとシーク後の描画が空になる事があるため、無音で一瞬再生して止める
+  try {
+    await Promise.race([video.play(), new Promise(r => setTimeout(r, 1500))]);
+    video.pause();
+  } catch (_) { /* 自動再生不可でも続行 */ }
+  if (!video.videoWidth || !video.videoHeight) throw new Error('動画の縦横サイズを取得できませんでした。');
+  return { video, url, duration: video.duration, close: () => URL.revokeObjectURL(url) };
+}
+
+function seek(video, t) {
+  return new Promise((resolve, reject) => {
+    const to = setTimeout(() => reject(new Error(`フレームの取り出しがタイムアウトしました（${t.toFixed(2)}秒地点）`)), 15000);
+    const done = () => { clearTimeout(to); video.removeEventListener('seeked', done); resolve(); };
+    video.addEventListener('seeked', done);
+    video.currentTime = t;
+  });
+}
+
+// 指定時刻のフレームを canvas に描き、ImageData を返す
+export async function grabFrame(vid, t, canvas, maxWidth) {
+  const { video } = vid;
+  await seek(video, Math.min(t, Math.max(0, vid.duration - 0.05)));
+  const scale = Math.min(1, maxWidth / video.videoWidth);
+  const w = Math.round(video.videoWidth * scale);
+  const h = Math.round(video.videoHeight * scale);
+  if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  ctx.drawImage(video, 0, 0, w, h);
+  return ctx.getImageData(0, 0, w, h);
+}
+
+// ---------- 画素ユーティリティ ----------
+
+// 背景色（最も多い色）を推定
+export function bgColor(img) {
+  const { data, width, height } = img;
+  const hist = new Map();
+  for (let y = 0; y < height; y += 4) {
+    for (let x = 0; x < width; x += 4) {
+      const i = (y * width + x) * 4;
+      const k = ((data[i] >> 3) << 10) | ((data[i + 1] >> 3) << 5) | (data[i + 2] >> 3);
+      hist.set(k, (hist.get(k) || 0) + 1);
+    }
+  }
+  let best = 0, bk = 0;
+  for (const [k, v] of hist) if (v > best) { best = v; bk = k; }
+  return [((bk >> 10) & 31) * 8 + 4, ((bk >> 5) & 31) * 8 + 4, (bk & 31) * 8 + 4];
+}
+
+// 背景と異なる画素のマスク（1=内容あり）
+export function contentMask(img, bg, thr = 30) {
+  const { data, width, height } = img;
+  const m = new Uint8Array(width * height);
+  for (let p = 0, i = 0; p < m.length; p++, i += 4) {
+    const d = Math.abs(data[i] - bg[0]) + Math.abs(data[i + 1] - bg[1]) + Math.abs(data[i + 2] - bg[2]);
+    m[p] = d > thr ? 1 : 0;
+  }
+  return m;
+}
+
+function colProfile(mask, w, h, y0, y1) {
+  const prof = new Float32Array(w);
+  for (let y = y0; y < y1; y++) {
+    const r = y * w;
+    for (let x = 0; x < w; x++) prof[x] += mask[r + x];
+  }
+  for (let x = 0; x < w; x++) prof[x] /= Math.max(1, y1 - y0);
+  return prof;
+}
+
+function rowProfile(mask, w, h, x0, x1) {
+  const prof = new Float32Array(h);
+  for (let y = 0; y < h; y++) {
+    let s = 0;
+    const r = y * w;
+    for (let x = x0; x < x1; x++) s += mask[r + x];
+    prof[y] = s / Math.max(1, x1 - x0);
+  }
+  return prof;
+}
+
+// 内容のある行の連続区間（小さな穴は埋める）
+function runs(prof, thr, gapFill = 2) {
+  const out = [];
+  let start = -1, lastOn = -1;
+  for (let y = 0; y < prof.length; y++) {
+    if (prof[y] > thr) {
+      if (start < 0) start = y;
+      lastOn = y;
+    } else if (start >= 0 && y - lastOn > gapFill) {
+      out.push({ top: start, h: lastOn - start + 1 });
+      start = -1;
+    }
+  }
+  if (start >= 0) out.push({ top: start, h: lastOn - start + 1, touchesBottom: true });
+  return out;
+}
+
+// ---------- レイアウトの推定（サムネイル列の位置・行の高さ・行の間隔） ----------
+
+// 複数フレームから、リスト表示のレイアウトを推定する
+export function calibrate(imgs) {
+  if (!imgs.length) throw new Error('レイアウト推定用のフレームがありません。');
+  const w = imgs[0].width, h = imgs[0].height;
+  const bg = bgColor(imgs[Math.floor(imgs.length / 2)]);
+  const avg = new Float32Array(w);
+  const masks = imgs.map(img => contentMask(img, bg));
+  for (const m of masks) {
+    const p = colProfile(m, w, h, Math.round(h * 0.18), Math.round(h * 0.88));
+    for (let x = 0; x < w; x++) avg[x] += p[x] / masks.length;
+  }
+  // サムネイル列：左端から最初に内容が濃くなる所 〜 濃さが落ちる所
+  let x0 = -1;
+  for (let x = 0; x < w * 0.3; x++) if (avg[x] > 0.25) { x0 = x; break; }
+  let x1 = -1;
+  if (x0 >= 0) {
+    let peak = 0;
+    for (let x = x0; x < Math.min(w, x0 + w * 0.12); x++) peak = Math.max(peak, avg[x]);
+    for (let x = Math.round(x0 + w * 0.08); x < w * 0.6; x++) {
+      if (avg[x] < peak * 0.5 && avg[x + 1] < peak * 0.5 && avg[x + 2] < peak * 0.5) { x1 = x; break; }
+    }
+  }
+  let layoutGuessed = false;
+  if (x0 < 0 || x1 < 0 || x1 - x0 < w * 0.12 || x1 - x0 > w * 0.48) {
+    x0 = Math.round(w * 0.04); x1 = Math.round(w * 0.30); layoutGuessed = true;
+  }
+  const tw = x1 - x0;
+  const sx0 = x0 + Math.round(tw * 0.08), sx1 = x1 - Math.round(tw * 0.08);
+  // 行の高さ H：サムネイル列の連続区間の高さの最頻値
+  const allRuns = [];
+  const perFrame = [];
+  for (const m of masks) {
+    const rs = runs(rowProfile(m, w, h, sx0, sx1), 0.06).filter(r => r.h > tw * 0.5 && r.h < tw * 1.6);
+    perFrame.push(rs);
+    allRuns.push(...rs);
+  }
+  let H;
+  if (allRuns.length) {
+    const bins = new Map();
+    for (const r of allRuns) { const b = Math.round(r.h / 4); bins.set(b, (bins.get(b) || 0) + 1 + 0.5 * ((bins.get(b - 1) || 0) + (bins.get(b + 1) || 0) > 0)); }
+    let bb = 0, bv = -1;
+    for (const [b, v] of bins) {
+      const score = v + 0.5 * ((bins.get(b - 1) || 0) + (bins.get(b + 1) || 0));
+      if (score > bv) { bv = score; bb = b; }
+    }
+    const near = allRuns.filter(r => Math.abs(r.h - bb * 4) <= Math.max(6, bb * 4 * 0.08)).map(r => r.h).sort((a, b) => a - b);
+    H = near.length ? near[near.length >> 1] : bb * 4;
+  } else {
+    H = tw; layoutGuessed = true;
+  }
+  // 行の間隔 P
+  const diffs = [];
+  for (const rs of perFrame) {
+    const ok = rs.filter(r => Math.abs(r.h - H) <= H * 0.1).sort((a, b) => a.top - b.top);
+    for (let i = 1; i < ok.length; i++) {
+      const d = ok[i].top - ok[i - 1].top;
+      if (d >= H && d <= H * 2.2) diffs.push(d);
+    }
+  }
+  diffs.sort((a, b) => a - b);
+  const P = diffs.length ? diffs[diffs.length >> 1] : Math.round(H * 1.25);
+  return { w, h, bg, x0, x1, H, P, layoutGuessed, samples: allRuns.length };
+}
+
+// 1フレームから商品行の位置を検出
+export function detectRows(img, L) {
+  const { width: w, height: h } = img;
+  const bg = bgColor(img);
+  const mask = contentMask(img, bg);
+  const tw = L.x1 - L.x0;
+  const sx0 = L.x0 + Math.round(tw * 0.08), sx1 = L.x1 - Math.round(tw * 0.08);
+  const rs = runs(rowProfile(mask, w, h, sx0, sx1), 0.06);
+  let tops = rs.filter(r => Math.abs(r.h - L.H) <= L.H * 0.1 && !r.touchesBottom && r.top > 0).map(r => ({ top: r.top, inferred: false }));
+  tops.sort((a, b) => a.top - b.top);
+  // 白背景の写真などで検出できなかった行を、行の間隔から補う
+  const filled = [];
+  for (let i = 0; i < tops.length; i++) {
+    filled.push(tops[i]);
+    if (i + 1 < tops.length) {
+      const d = tops[i + 1].top - tops[i].top;
+      const k = Math.round(d / L.P);
+      if (k >= 2 && k <= 6 && Math.abs(d - k * L.P) < L.P * 0.06 * k) {
+        for (let j = 1; j < k; j++) filled.push({ top: Math.round(tops[i].top + (d * j) / k), inferred: true });
+      }
+    }
+  }
+  const pad = Math.max(0, Math.round((L.P - L.H) / 2));
+  const rows = [];
+  for (const t of filled) {
+    const ry = t.top - pad, rh = L.H + pad * 2;
+    if (ry < 0 || ry + rh > h) continue;
+    rows.push({
+      top: t.top,
+      inferred: t.inferred,
+      thumb: { x: L.x0, y: t.top, w: tw, h: L.H },
+      row: { x: 0, y: ry, w, h: rh },
+      text: { x: Math.min(w - 10, L.x1 + Math.round(w * 0.02)), y: ry, w: Math.max(10, w - L.x1 - Math.round(w * 0.04)), h: rh },
+    });
+  }
+  return { rows, bg };
+}
+
+// ---------- ハッシュ（同じ商品の重複を弾く） ----------
+
+function grayGrid(img, box, gw, gh) {
+  const { data, width } = img;
+  const out = new Float32Array(gw * gh);
+  for (let gy = 0; gy < gh; gy++) {
+    for (let gx = 0; gx < gw; gx++) {
+      const xa = Math.floor(box.x + (box.w * gx) / gw), xb = Math.floor(box.x + (box.w * (gx + 1)) / gw);
+      const ya = Math.floor(box.y + (box.h * gy) / gh), yb = Math.floor(box.y + (box.h * (gy + 1)) / gh);
+      let s = 0, n = 0;
+      for (let y = ya; y < yb; y += 2) {
+        for (let x = xa; x < xb; x += 2) {
+          const i = (y * width + x) * 4;
+          s += data[i] * 0.299 + data[i + 1] * 0.587 + data[i + 2] * 0.114;
+          n++;
+        }
+      }
+      out[gy * gw + gx] = n ? s / n : 0;
+    }
+  }
+  return out;
+}
+
+// 差分ハッシュ（dHash）。隣り合うマスの明暗差をビット列にする
+export function dHash(img, box, gw = 9, gh = 8) {
+  const g = grayGrid(img, box, gw, gh);
+  const bits = [];
+  for (let y = 0; y < gh; y++) for (let x = 0; x < gw - 1; x++) bits.push(g[y * gw + x] > g[y * gw + x + 1] + 2 ? 1 : 0);
+  return bits.join('');
+}
+
+export function hamming(a, b) {
+  if (!a || !b || a.length !== b.length) return 1e9;
+  let d = 0;
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) d++;
+  return d;
+}
+
+// フレーム全体の小さな指紋（止まっている間の同じフレームを飛ばす）
+export function frameSig(img) {
+  return grayGrid(img, { x: 0, y: 0, w: img.width, h: img.height }, 16, 32);
+}
+
+export function sigDiff(a, b) {
+  if (!a || !b) return 1e9;
+  let s = 0;
+  for (let i = 0; i < a.length; i++) s += Math.abs(a[i] - b[i]);
+  return s / a.length;
+}
+
+// 文字部分のくっきり度（スクロール中のブレたフレームを避ける）
+export function sharpness(img, box) {
+  const { data, width } = img;
+  let s = 0, n = 0;
+  const x1 = Math.min(img.width - 1, box.x + box.w), y1 = Math.min(img.height - 1, box.y + box.h);
+  for (let y = box.y + 1; y < y1 - 1; y += 2) {
+    for (let x = box.x + 1; x < x1 - 1; x += 2) {
+      const i = (y * width + x) * 4;
+      const c = data[i + 1];
+      const lap = 4 * c - data[i + 1 - 4] - data[i + 1 + 4] - data[i + 1 - width * 4] - data[i + 1 + width * 4];
+      s += lap * lap; n++;
+    }
+  }
+  return n ? s / n : 0;
+}
+
+// ---------- SOLD 判定（左上の赤い三角を色と形で検出） ----------
+
+function isRed(data, i) {
+  const r = data[i], g = data[i + 1], b = data[i + 2];
+  return r > 160 && r - g > 80 && r - b > 70;
+}
+
+// thumb の左上に、赤い直角三角形（斜辺が右上→左下）があるかを調べる
+export function detectSold(img, thumb) {
+  const { data, width, height } = img;
+  let best = { score: 0, size: 0, inside: 0, outside: 0 };
+  for (let ox = -3; ox <= 3; ox += 3) {
+    for (let oy = -3; oy <= 3; oy += 3) {
+      const bx = thumb.x + ox, by = thumb.y + oy;
+      for (let s = Math.round(thumb.w * 0.16); s <= Math.round(thumb.w * 0.6); s += Math.max(2, Math.round(thumb.w * 0.03))) {
+        let inR = 0, inN = 0, outR = 0, outN = 0;
+        const lim = Math.round(s * 1.5);
+        for (let y = 0; y < lim; y += 2) {
+          for (let x = 0; x < lim; x += 2) {
+            const px = bx + x, py = by + y;
+            if (px < 0 || py < 0 || px >= width || py >= height) continue;
+            const sum = x + y;
+            const i = (py * width + px) * 4;
+            if (sum < s * 0.92) { inN++; if (isRed(data, i)) inR++; }
+            else if (sum > s * 1.1 && sum < s * 1.5) { outN++; if (isRed(data, i)) outR++; }
+          }
+        }
+        if (!inN || !outN) continue;
+        const fin = inR / inN, fout = outR / outN;
+        const score = fin - fout;
+        if (score > best.score) best = { score, size: s, inside: fin, outside: fout };
+      }
+    }
+  }
+  best.sold = best.inside >= 0.45 && best.score >= 0.35;
+  return best;
+}
+
+// ---------- 切り抜き ----------
+
+export function cropToBlob(srcCanvas, box, quality = 0.85, maxW = 900) {
+  const scale = Math.min(1, maxW / box.w);
+  const c = document.createElement('canvas');
+  c.width = Math.round(box.w * scale);
+  c.height = Math.round(box.h * scale);
+  c.getContext('2d').drawImage(srcCanvas, box.x, box.y, box.w, box.h, 0, 0, c.width, c.height);
+  return new Promise((resolve, reject) => c.toBlob(b => (b ? resolve(b) : reject(new Error('画像の切り抜きに失敗しました'))), 'image/jpeg', quality));
+}
+
+// ---------- スクロールの重なり検出 ----------
+
+// 行ごとの明るさの縦プロファイル（サムネイル列と文字列の2本）
+export function scrollProfile(img, L) {
+  const { data, width, height } = img;
+  const a = new Float32Array(height), b = new Float32Array(height);
+  const tx0 = L.x1 + Math.round(width * 0.02);
+  for (let y = 0; y < height; y++) {
+    let s1 = 0, n1 = 0, s2 = 0, n2 = 0;
+    const r = y * width * 4;
+    for (let x = L.x0; x < L.x1; x += 3) { const i = r + x * 4; s1 += data[i] + data[i + 1] + data[i + 2]; n1++; }
+    for (let x = tx0; x < width; x += 3) { const i = r + x * 4; s2 += data[i] + data[i + 1] + data[i + 2]; n2++; }
+    a[y] = s1 / n1 / 3; b[y] = s2 / n2 / 3;
+  }
+  return { a, b, h: height };
+}
+
+// prev と cur の縦方向のずれ s を推定（cur の y は prev の y+s に相当）。重なりが無ければ null
+export function estimateShift(prev, cur) {
+  const h = cur.h;
+  const y0 = Math.round(h * 0.22), y1 = Math.round(h * 0.8);
+  let best = null, bestD = 1e9;
+  const maxS = Math.round(h * 0.55);
+  for (let s = -maxS; s <= maxS; s++) {
+    let d = 0, n = 0;
+    for (let y = y0; y < y1; y += 2) {
+      const py = y + s;
+      if (py < h * 0.12 || py >= h * 0.9) continue;
+      d += Math.abs(prev.a[py] - cur.a[y]) + Math.abs(prev.b[py] - cur.b[y]);
+      n++;
+    }
+    if (n < (y1 - y0) / 2 * 0.35) continue;
+    d /= n;
+    // 同程度なら小さいずれを優先
+    if (d + Math.abs(s) * 0.0005 < bestD) { bestD = d + Math.abs(s) * 0.0005; best = s; }
+  }
+  return best !== null && bestD < 3 ? { s: best, d: bestD } : null;
+}
+
+// 細かい明るさの格子（ハッシュより厳密な比較用）
+export function fineGrid(img, box, gw, gh) { return grayGrid(img, box, gw, gh); }

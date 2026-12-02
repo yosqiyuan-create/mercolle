@@ -1,0 +1,22 @@
+// テスト用の疑似録画（メルカリ風のリスト表示をスクロール）を作る。実際のメルカリにはアクセスしない。
+import { createRequire } from 'module';
+const { chromium } = createRequire(import.meta.url)('playwright');
+import fs from 'fs'; import path from 'path'; import { execSync } from 'child_process';
+const out = process.argv[2] || 'test.mp4';
+const names = ['ポケモンカード 151 ボックス 未開封','ピカチュウ ex SAR 美品','リザードン ex SR シュリンク付き','ミュウツー V UR 極美品','ナンジャモ SAR PSA10','スターターセット テラスタル','ポケカ 古代の咆哮 1BOX','モンスターボール デッキケース','イーブイ ヒーローズ プロモ','ルギア V SA','ミモザ SAR 美品','黒炎の支配者 未開封BOX','サーナイト ex SAR','ポケモンカード 引退品 まとめ売り','シャイニートレジャー ex BOX','バイオレット ex 1BOX'];
+const items = names.map((n,i)=>({name:n, price:[12800,3480,15000,980,45000,1500,6200,880,2300,9999,7650,8400,3300,5000,11000,6000][i], sold:[1,0,1,0,0,1,0,0,1,0,1,0,0,1,0,0][i]===1, white:[0,0,0,1,0,0,0,0,0,1,0,0,0,0,0,0][i]===1}));
+fs.writeFileSync(path.join(path.dirname(out),'expected.json'), JSON.stringify(items,null,1));
+const b = await chromium.launch();
+const p = await b.newPage({ viewport:{width:390,height:844}, deviceScaleFactor:2 });
+await p.addInitScript(it=>{window.ITEMS=it}, items);
+await p.goto('file://'+path.resolve('tools/mock-list.html'));
+const dir = fs.mkdtempSync('/tmp/claude-0/-home-user/f2ee9fcc-c6b1-52a9-a14d-02516ccf8ddd/scratchpad/frames-');
+let f=0;
+const max = await p.evaluate(()=>document.body.scrollHeight-innerHeight);
+for(let k=0;k<6;k++) await p.screenshot({path:`${dir}/${String(f++).padStart(4,'0')}.png`});
+for(let y=0;y<=max;y+=18){ await p.evaluate(y=>scrollTo(0,y),y); await p.screenshot({path:`${dir}/${String(f++).padStart(4,'0')}.png`}); }
+for(let k=0;k<6;k++) await p.screenshot({path:`${dir}/${String(f++).padStart(4,'0')}.png`});
+await b.close();
+const codec = out.endsWith(".webm") ? "-c:v libvpx-vp9 -b:v 2M" : "-c:v libx264";
+execSync(`ffmpeg -y -loglevel error -framerate 15 -i ${dir}/%04d.png ${codec} -pix_fmt yuv420p -vf scale=780:-2 ${out}`);
+console.log('frames',f,'->',out);

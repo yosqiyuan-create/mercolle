@@ -1,0 +1,34 @@
+<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=390">
+<style>
+body{margin:0;font-family:"IPAPGothic",sans-serif;background:#fff;color:#222}
+.hdr{position:fixed;top:0;left:0;right:0;height:104px;background:#fff;border-bottom:1px solid #ddd;z-index:2}
+.hdr .s{margin:52px 12px 0;height:38px;border-radius:19px;background:#eee;font-size:15px;line-height:38px;padding-left:14px;color:#555}
+.ftr{position:fixed;bottom:0;left:0;right:0;height:80px;background:#fff;border-top:1px solid #ddd;z-index:2}
+.list{padding-top:110px;padding-bottom:90px}
+.row{display:flex;height:128px;padding:10px 12px;box-sizing:border-box;border-bottom:1px solid #eee}
+.th{width:108px;height:108px;border-radius:6px;position:relative;overflow:hidden;flex:none}
+.sold{position:absolute;left:0;top:0;width:0;height:0;border-top:44px solid #ff333f;border-right:44px solid transparent}
+.sold i{position:absolute;left:2px;top:-38px;color:#fff;font-size:9px;font-style:normal;font-weight:bold;transform:rotate(-45deg);font-family:sans-serif}
+.tx{margin-left:12px;flex:1}
+.t{font-size:14px;line-height:20px;height:40px;overflow:hidden}
+.p{font-size:19px;font-weight:bold;margin-top:8px}
+.m{font-size:12px;color:#888;margin-top:6px}
+</style></head><body>
+<div class="hdr"><div class="s">ポケモンカード</div></div>
+<div class="list" id="L"></div>
+<div class="ftr"></div>
+<script>
+const items=window.ITEMS;
+const L=document.getElementById('L');
+items.forEach((it,i)=>{
+ const r=document.createElement('div');r.className='row';
+ const th=document.createElement('div');th.className='th';
+ th.style.background=it.white?'#fff':`linear-gradient(${i*37}deg, hsl(${i*47%360},60%,45%), hsl(${(i*47+120)%360},55%,65%))`;
+ if(it.white){th.innerHTML='<div style="position:absolute;left:30px;top:24px;width:50px;height:60px;background:hsl('+(i*61%360)+',50%,50%);border-radius:8px"></div>'}
+ if(it.sold){const s=document.createElement('div');s.className='sold';s.innerHTML='<i>SOLD</i>';th.appendChild(s)}
+ r.appendChild(th);
+ const tx=document.createElement('div');tx.className='tx';
+ tx.innerHTML=`<div class="t">${it.name}</div><div class="p">¥${it.price.toLocaleString()}</div><div class="m">送料込み</div>`;
+ r.appendChild(tx);L.appendChild(r);
+});
+</script></body></html>

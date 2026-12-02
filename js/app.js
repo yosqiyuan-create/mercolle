@@ -1,0 +1,555 @@
+// メルコレ 画面の制御
+import * as db from './db.js';
+import { importVideo, restoreDupe } from './importer.js';
+import { itemKey, yen } from './parse.js';
+import * as store from './store.js';
+
+const $ = id => document.getElementById(id);
+const VERSION = self.MERCOLLE_VERSION || '?';
+
+// ---------- エラー表示（全文を窓で表示＋全文コピー） ----------
+
+function errText(e) {
+  if (!e) return '不明なエラー';
+  if (typeof e === 'string') return e;
+  const parts = [];
+  if (e.name || e.message) parts.push(`${e.name || 'Error'}: ${e.message || ''}`);
+  if (e.stack && !String(e.stack).includes(e.message || '\u0000')) parts.push(e.stack);
+  else if (e.stack) parts.push(e.stack);
+  if (!parts.length) { try { parts.push(JSON.stringify(e)); } catch (_) { parts.push(String(e)); } }
+  return parts.join('\n');
+}
+
+export function showError(e, context) {
+  const text = [
+    context ? `【${context}】` : '',
+    errText(e),
+    '',
+    `メルコレ v${VERSION}`,
+    `日時: ${new Date().toLocaleString('ja-JP')}`,
+    `端末: ${navigator.userAgent}`,
+  ].filter(Boolean).join('\n');
+  console.error(e);
+  $('errorText').value = text;
+  $('errorModal').hidden = false;
+}
+
+$('errorClose').onclick = () => { $('errorModal').hidden = true; };
+$('errorCopy').onclick = async () => {
+  const t = $('errorText').value;
+  try { await navigator.clipboard.writeText(t); toast('コピーしました'); }
+  catch (_) { $('errorText').select(); document.execCommand('copy'); toast('コピーしました'); }
+};
+window.addEventListener('error', ev => showError(ev.error || ev.message, '予期しないエラー'));
+window.addEventListener('unhandledrejection', ev => showError(ev.reason, '予期しないエラー（非同期）'));
+
+function toast(msg, ms = 2500) {
+  const t = $('toast');
+  t.textContent = msg; t.hidden = false;
+  clearTimeout(toast._t);
+  toast._t = setTimeout(() => { t.hidden = true; }, ms);
+}
+
+function esc(s) { return String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
+function fmtDate(iso) { if (!iso) return '—'; const d = new Date(iso); return `${d.getFullYear()}/${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`; }
+function fmtDay(iso) { if (!iso) return '—'; const d = new Date(iso); return `${d.getMonth() + 1}/${d.getDate()}`; }
+
+// ---------- バージョン表示と更新ボタン ----------
+
+$('ver').textContent = 'v' + VERSION;
+
+let waitingSW = null;
+let updateRequested = false; // 「更新」ボタンを押した時だけ再読み込みする（初回インストール時の再読み込みで処理が中断されないように）
+function showUpdate(sw) {
+  waitingSW = sw;
+  $('updateBtn').hidden = false;
+}
+$('updateBtn').onclick = () => {
+  if (!waitingSW) { location.reload(); return; }
+  updateRequested = true;
+  $('updateBtn').disabled = true;
+  $('updateBtn').textContent = '更新中…';
+  waitingSW.postMessage({ type: 'SKIP_WAITING' });
+};
+
+if ('serviceWorker' in navigator) {
+  let reloading = false;
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (reloading || !updateRequested) return;
+    reloading = true;
+    location.reload();
+  });
+  navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then(reg => {
+    if (reg.waiting && navigator.serviceWorker.controller) showUpdate(reg.waiting);
+    reg.addEventListener('updatefound', () => {
+      const sw = reg.installing;
+      if (!sw) return;
+      sw.addEventListener('statechange', () => {
+        if (sw.state === 'installed' && navigator.serviceWorker.controller) showUpdate(sw);
+      });
+    });
+    const check = () => reg.update().catch(() => {});
+    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') check(); });
+    setInterval(check, 30 * 60 * 1000);
+  }).catch(e => console.warn('Service Worker 登録失敗', e));
+}
+
+// ---------- タブ ----------
+
+document.querySelectorAll('.tabs button').forEach(b => {
+  b.onclick = () => switchTab(b.dataset.tab);
+});
+function switchTab(name) {
+  document.querySelectorAll('.tabs button').forEach(x => x.classList.toggle('on', x.dataset.tab === name));
+  document.querySelectorAll('.tab').forEach(s => { s.hidden = s.id !== 'tab-' + name; });
+  if (name === 'data') renderData();
+  if (name === 'settings') renderStorage();
+  if (name === 'import') renderCaptures();
+}
+
+// ---------- 取り込みタブ ----------
+
+const LS = { get(k, d) { try { return localStorage.getItem(k) ?? d; } catch (_) { return d; } }, set(k, v) { try { localStorage.setItem(k, v); } catch (_) {} } };
+$('keyword').value = LS.get('keyword', '');
+$('interval').value = LS.get('interval', '0.4');
+$('keyword').addEventListener('input', () => LS.set('keyword', $('keyword').value));
+$('interval').addEventListener('change', () => LS.set('interval', $('interval').value));
+
+// メルカリを開く（漆原さん本人が検索・スクロールする。アプリから取りに行く事はしない）
+function mercariURL() {
+  const kw = $('keyword').value.trim();
+  return kw ? 'https://jp.mercari.com/search?keyword=' + encodeURIComponent(kw) : 'https://jp.mercari.com/';
+}
+$('openMercari').addEventListener('click', () => { $('openMercari').href = mercariURL(); });
+
+$('pickVideo').onclick = () => $('videoInput').click();
+$('videoInput').onchange = async () => {
+  const f = $('videoInput').files[0];
+  $('videoInput').value = '';
+  if (f) await runImport(f);
+};
+
+let cancelled = false;
+$('cancelBtn').onclick = () => { cancelled = true; $('busyPhase').textContent = 'キャンセル中…'; };
+
+async function runImport(file) {
+  cancelled = false;
+  $('busy').hidden = false;
+  $('busyBar').style.width = '0%';
+  let wake = null;
+  try { if (navigator.wakeLock) wake = await navigator.wakeLock.request('screen'); } catch (_) {}
+  try {
+    const interval = Math.min(2, Math.max(0.15, parseFloat($('interval').value) || 0.4));
+    const res = await importVideo(file, {
+      interval,
+      isCancelled: () => cancelled,
+      onProgress: p => {
+        $('busyPhase').textContent = p.phase;
+        if (typeof p.ratio === 'number') $('busyBar').style.width = Math.round(p.ratio * 100) + '%';
+      },
+    });
+    draft = {
+      createdAt: new Date().toISOString(),
+      label: $('keyword').value.trim(),
+      videoName: file.name,
+      items: res.items,
+      dupes: res.dupes,
+      debugBlob: res.debugBlob,
+      stats: res.stats,
+      restoredCount: 0,
+    };
+    await saveDraft();
+    $('busy').hidden = true;
+    if (!res.items.length) {
+      showError(new Error('商品を1件も検出できませんでした。\n・検索結果が「リスト表示」になっているか\n・録画がメルカリの検索結果を写しているか\nを確認してください。確認画面の「検出の様子を見る」で、どこを商品と判断したか確認できます。\n\n推定したレイアウト: ' + JSON.stringify(res.stats.layout)), '取り込み結果');
+    }
+    openReview();
+  } catch (e) {
+    $('busy').hidden = true;
+    if (cancelled) toast('取り込みをキャンセルしました');
+    else showError(e, '取り込み中のエラー');
+  } finally {
+    try { wake && wake.release(); } catch (_) {}
+  }
+}
+
+async function renderCaptures() {
+  const caps = await store.captures();
+  const el = $('captureList');
+  if (!caps.length) { el.innerHTML = '<p class="hint">まだ取り込みはありません。</p>'; return; }
+  el.innerHTML = caps.slice(0, 30).map(c => `
+    <div class="cap">
+      <b>${esc(fmtDate(c.capturedAt))}</b> ${c.label ? '「' + esc(c.label) + '」' : ''}<br>
+      保存 ${c.count}件・重複 ${c.dupCount}件${c.soldNow ? `・<b>前回から売れた ${c.soldNow}件</b>` : ''}${c.disappeared && c.disappeared.length ? `・消えた ${c.disappeared.length}件（取り下げ等の可能性）` : ''}
+      ${c.disappeared && c.disappeared.length ? `<details><summary class="hint">消えた商品（目安）</summary>${c.disappeared.map(d => `<div class="hint">・${esc(d.name)} ${yen(d.price)}（前回 ${esc(fmtDay(d.lastSeen))}）</div>`).join('')}</details>` : ''}
+    </div>`).join('');
+}
+
+// ---------- 下書き（確認待ち）の保存 ----------
+
+let draft = null;
+
+async function saveDraft() {
+  if (!draft) { await db.del('meta', 'draft'); return; }
+  await db.put('meta', { k: 'draft', ...draft });
+}
+
+async function loadDraft() {
+  const d = await db.get('meta', 'draft');
+  $('draftBanner').hidden = !d;
+  return d;
+}
+$('resumeDraft').onclick = async () => {
+  const d = await db.get('meta', 'draft');
+  if (!d) { $('draftBanner').hidden = true; return; }
+  delete d.k;
+  draft = d;
+  openReview();
+};
+
+// ---------- 確認画面 ----------
+
+let sameMap = new Map();
+let selectedId = null;
+const urls = new Map();
+function blobURL(id, blob) {
+  if (!blob) return '';
+  if (!urls.has(id)) urls.set(id, URL.createObjectURL(blob));
+  return urls.get(id);
+}
+function freeURLs() { for (const u of urls.values()) URL.revokeObjectURL(u); urls.clear(); }
+
+async function openReview() {
+  sameMap = await store.latestByKey();
+  selectedId = null;
+  $('review').hidden = false;
+  if (draft.debugBlob) { $('detectImg').src = blobURL('__debug', draft.debugBlob); $('detectBox').hidden = false; } else $('detectBox').hidden = true;
+  renderReview();
+}
+
+function closeReview() {
+  $('review').hidden = true;
+  freeURLs();
+  draft = null;
+  loadDraft();
+  renderCaptures();
+}
+
+function renderStats() {
+  const s = draft.stats || {};
+  const n = draft.items.length;
+  const dupN = draft.dupes.length;
+  const same = draft.items.filter(i => sameMap.has(itemKey(i.name, i.price))).length;
+  $('reviewStats').innerHTML = `新規 <b>${n}</b>件・重複 <b>${dupN}</b>件${same ? `（うち保存済みと同じ品の可能性 ${same}件）` : ''}<br>${draft.label ? '検索ワード「' + esc(draft.label) + '」・' : ''}${s.frames || 0}フレーム解析`;
+  $('dupeSummary').textContent = `重複として除いた分（${dupN}件）`;
+  $('reviewSave').textContent = `確認して保存する（${n}件）`;
+  $('reviewSave').disabled = n === 0;
+}
+
+function itemHTML(it) {
+  const same = sameMap.get(itemKey(it.name, it.price));
+  const sel = selectedId === it.id;
+  const low = it.price === null || (it.priceConf !== undefined && it.priceConf < 60);
+  return `
+  <div class="ritem${sel ? ' sel' : ''}" data-id="${it.id}">
+    <div class="rimg" data-act="select"><img loading="lazy" src="${blobURL(it.id, it.blob)}" alt=""></div>
+    <div class="rdata" data-act="select">
+      <div class="rname" data-act="name">${it.name ? esc(it.name) : '<span class="hint">（商品名を読み取れませんでした。タップして入力）</span>'}</div>
+      <div class="rprice${low ? ' lowconf' : ''}" data-act="price">${it.price === null ? '<span class="hint">価格？</span>' : esc(yen(it.price))}</div>
+      <div class="rmeta">
+        <span class="tag ${it.sold ? 'sold' : 'unsold'}" data-act="sold">${it.sold ? 'SOLD' : '販売中'}</span>
+        ${low ? '<span class="tag warn">価格を要確認</span>' : ''}
+        ${it.inferred ? '<span class="tag warn">行の間隔から補った行</span>' : ''}
+        ${it.restored ? '<span class="tag">重複から戻した</span>' : ''}
+        ${same ? `<span class="tag same">同じ品の可能性（${esc(fmtDay(same.capturedAt))} 保存・${same.sold ? 'SOLD' : '販売中'}）</span>` : ''}
+      </div>
+      <button class="btn danger rdel" data-act="delete">削除</button>
+    </div>
+  </div>`;
+}
+
+function renderReview() {
+  renderStats();
+  $('reviewList').innerHTML = draft.items.length ? draft.items.map(itemHTML).join('') : '<div class="card hint">検出された商品はありません。</div>';
+  renderDupes();
+}
+
+function rerenderItem(id) {
+  const el = $('reviewList').querySelector(`.ritem[data-id="${CSS.escape(id)}"]`);
+  const it = draft.items.find(i => i.id === id);
+  if (!el || !it) { renderReview(); return; }
+  el.outerHTML = itemHTML(it);
+  renderStats();
+}
+
+$('reviewList').addEventListener('click', ev => {
+  if (ev.target.closest('input')) return;
+  const card = ev.target.closest('.ritem');
+  if (!card) return;
+  const id = card.dataset.id;
+  const it = draft.items.find(i => i.id === id);
+  const act = ev.target.closest('[data-act]')?.dataset.act;
+  if (act === 'delete') {
+    // 2段目：削除の確定
+    draft.items = draft.items.filter(i => i.id !== id);
+    selectedId = null;
+    card.remove();
+    renderStats();
+    saveDraft();
+    toast('削除しました');
+    return;
+  }
+  if (act === 'price') return editField(card, it, 'price');
+  if (act === 'name') return editField(card, it, 'name');
+  if (act === 'sold') { it.sold = !it.sold; rerenderItem(id); saveDraft(); return; }
+  // 1段目：選択（もう一度タップで解除）
+  const prev = selectedId;
+  selectedId = selectedId === id ? null : id;
+  if (prev && prev !== id) rerenderItem(prev);
+  rerenderItem(id);
+});
+
+function editField(card, it, field) {
+  const target = card.querySelector(field === 'price' ? '.rprice' : '.rname');
+  const input = document.createElement('input');
+  input.className = 'edit';
+  if (field === 'price') {
+    input.type = 'text';
+    input.inputMode = 'numeric';
+    input.pattern = '[0-9]*';
+    input.value = it.price ?? '';
+    input.placeholder = '価格（数字のみ）';
+  } else {
+    input.type = 'text';
+    input.value = it.name || '';
+    input.placeholder = '商品名';
+  }
+  target.replaceWith(input);
+  input.focus();
+  input.select && input.select();
+  let done = false;
+  const commit = () => {
+    if (done) return; done = true;
+    if (field === 'price') {
+      const digits = input.value.normalize('NFKC').replace(/[^\d]/g, '');
+      it.price = digits ? parseInt(digits, 10) : null;
+      it.priceConf = 100;
+    } else {
+      it.name = input.value.trim();
+    }
+    rerenderItem(it.id);
+    saveDraft();
+  };
+  input.addEventListener('blur', commit);
+  input.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); input.blur(); } });
+}
+
+function renderDupes() {
+  const byId = new Map(draft.items.map(i => [i.id, i]));
+  // 似ていない物（判定が際どい物）を先に表示
+  const list = [...draft.dupes].sort((a, b) => b.dist - a.dist);
+  $('dupeList').innerHTML = list.length ? list.slice(0, 300).map(d => {
+    const of = byId.get(d.of);
+    return `<div class="dupe" data-id="${d.id}">
+      <div><div class="hint">除いた画像（${d.t.toFixed(1)}秒・差 ${d.dist}）</div><img loading="lazy" src="${blobURL(d.id, d.blob)}" alt=""></div>
+      <div><div class="hint">同じと判定した商品${of ? '' : '（削除済み）'}</div>${of ? `<img loading="lazy" src="${blobURL(of.id, of.blob)}" alt="">` : ''}
+      <button class="btn small" data-act="restore">別の商品として戻す</button></div>
+    </div>`;
+  }).join('') + (list.length > 300 ? `<p class="hint">ほか ${list.length - 300}件（ほぼ同一の画像）</p>` : '') : '<p class="hint">ありません。</p>';
+}
+
+$('dupeList').addEventListener('click', async ev => {
+  const b = ev.target.closest('[data-act="restore"]');
+  if (!b) return;
+  const row = b.closest('.dupe');
+  const d = draft.dupes.find(x => x.id === row.dataset.id);
+  if (!d) return;
+  b.disabled = true; b.textContent = '読み取り中…';
+  try {
+    const it = await restoreDupe(d);
+    draft.dupes = draft.dupes.filter(x => x.id !== d.id);
+    draft.items.push(it);
+    await saveDraft();
+    renderReview();
+    toast('別の商品として戻しました（一覧の最後）');
+  } catch (e) {
+    b.disabled = false; b.textContent = '別の商品として戻す';
+    showError(e, '重複から戻す時のエラー');
+  }
+});
+
+$('reviewDiscard').onclick = async () => {
+  const b = $('reviewDiscard');
+  if (b.dataset.armed !== '1') {
+    b.dataset.armed = '1'; b.textContent = '本当に破棄';
+    setTimeout(() => { b.dataset.armed = ''; b.textContent = '破棄'; }, 3000);
+    return;
+  }
+  b.dataset.armed = ''; b.textContent = '破棄';
+  await db.del('meta', 'draft');
+  closeReview();
+  toast('取り込みを破棄しました');
+};
+
+$('reviewSave').onclick = async () => {
+  const missing = draft.items.filter(i => i.price === null).length;
+  const b = $('reviewSave');
+  if (missing && b.dataset.armed !== '1') {
+    b.dataset.armed = '1';
+    b.textContent = `価格が空の ${missing}件があります。このまま保存`;
+    return;
+  }
+  b.dataset.armed = '';
+  b.disabled = true;
+  try {
+    const { capture } = await store.saveCapture({
+      items: draft.items,
+      label: draft.label,
+      videoName: draft.videoName,
+      dupCount: draft.dupes.length,
+    });
+    await db.del('meta', 'draft');
+    closeReview();
+    let msg = `${capture.count}件を保存しました`;
+    if (capture.soldNow) msg += `・前回から売れた ${capture.soldNow}件`;
+    if (capture.disappeared.length) msg += `・消えた ${capture.disappeared.length}件`;
+    toast(msg, 4000);
+  } catch (e) {
+    showError(e, '保存中のエラー');
+  } finally {
+    b.disabled = false;
+  }
+};
+
+// ---------- データタブ ----------
+
+let qTimer = null;
+$('q').addEventListener('input', () => { clearTimeout(qTimer); qTimer = setTimeout(renderData, 250); });
+
+const changeLabel = it => {
+  if (it.change === 'sold' && it.soldWindow) return `<span class="tag sold">売れた確定 ${esc(fmtDay(it.soldWindow.from))}〜${esc(fmtDay(it.soldWindow.to))}</span>`;
+  if (it.gone) return `<span class="tag warn">消えた（取り下げ等の可能性）${esc(fmtDay(it.gone.from))}〜${esc(fmtDay(it.gone.to))}</span>`;
+  if (it.change === 'still') return `<span class="tag">前回から販売中</span>`;
+  return '';
+};
+
+async function renderData() {
+  const { groups, total } = await store.search($('q').value);
+  $('totals').innerHTML = `該当 <b>${total.count}</b>件（売れた ${total.soldCount}件）・売れた価格 平均 <b>${yen(total.soldMean)}</b>／中央値 <b>${yen(total.soldMedian)}</b>`;
+  $('groups').innerHTML = groups.length ? groups.slice(0, 200).map((g, gi) => `
+    <details class="group" data-gi="${gi}">
+      <summary>
+        <div class="gname">${esc(g.name || '（商品名なし）')}</div>
+        <div class="gstats">件数 <b>${g.count}</b>（売れた ${g.soldCount}）・売れた価格 平均 <b>${yen(g.soldMean)}</b>／中央値 <b>${yen(g.soldMedian)}</b></div>
+      </summary>
+      <div class="obslist"></div>
+    </details>`).join('') : '<div class="card hint">データがありません。</div>';
+  $('groups').querySelectorAll('details.group').forEach(d => {
+    d.addEventListener('toggle', async () => {
+      if (!d.open || d.dataset.loaded) return;
+      d.dataset.loaded = '1';
+      const g = groups[+d.dataset.gi];
+      const box = d.querySelector('.obslist');
+      box.innerHTML = g.items.map(it => `
+        <div class="obs" data-id="${it.id}">
+          <img alt="" data-img="${it.imageId}">
+          <div>
+            <div>${esc(fmtDate(it.capturedAt))} ${it.label ? '「' + esc(it.label) + '」' : ''}</div>
+            <div><b>${esc(yen(it.price))}</b> ${it.sold ? '<span class="tag sold">SOLD</span>' : '<span class="tag">販売中</span>'} ${changeLabel(it)}</div>
+            <button class="btn danger small obsdel">この記録を削除</button>
+          </div>
+        </div>`).join('');
+      for (const img of box.querySelectorAll('img[data-img]')) {
+        const blob = await store.imageBlob(img.dataset.img);
+        if (blob) img.src = URL.createObjectURL(blob);
+      }
+    });
+  });
+}
+
+$('groups').addEventListener('click', async ev => {
+  const obs = ev.target.closest('.obs');
+  if (!obs) return;
+  if (ev.target.closest('.obsdel')) {
+    await store.deleteItem(obs.dataset.id);
+    obs.remove();
+    toast('削除しました');
+    return;
+  }
+  const was = obs.classList.contains('sel');
+  $('groups').querySelectorAll('.obs.sel').forEach(o => o.classList.remove('sel'));
+  if (!was) obs.classList.add('sel');
+});
+
+// ---------- 設定タブ ----------
+
+async function renderStorage() {
+  const items = await db.getAll('items');
+  const caps = await db.getAll('captures');
+  let s = `保存件数 ${items.length}件・取り込み ${caps.length}回`;
+  try {
+    if (navigator.storage && navigator.storage.estimate) {
+      const est = await navigator.storage.estimate();
+      s += `<br>使用量 約 ${(est.usage / 1048576).toFixed(1)}MB`;
+    }
+    if (navigator.storage && navigator.storage.persisted) {
+      const p = await navigator.storage.persisted();
+      s += `<br>${p ? '消されにくい保存（永続化）が有効です' : '永続化は未許可です（ホーム画面から開くと許可されやすくなります）'}`;
+    }
+  } catch (_) {}
+  $('storageInfo').innerHTML = s;
+}
+
+$('exportBtn').onclick = async () => {
+  try {
+    const blob = await store.exportJSON({ withImages: $('withImages').checked });
+    const d = new Date();
+    const name = `mercolle-${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}.json`;
+    const file = new File([blob], name, { type: 'application/json' });
+    if (navigator.canShare && navigator.canShare({ files: [file] })) {
+      try { await navigator.share({ files: [file], title: name }); return; }
+      catch (e) { if (e && e.name === 'AbortError') return; }
+    }
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = name;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+  } catch (e) { showError(e, '書き出し中のエラー'); }
+};
+
+$('importBtn').onclick = () => $('importInput').click();
+$('importInput').onchange = async () => {
+  const f = $('importInput').files[0];
+  $('importInput').value = '';
+  if (!f) return;
+  try {
+    const r = await store.importJSON(await f.text());
+    toast(`読み込みました：商品 ${r.items}件・取り込み ${r.captures}回・画像 ${r.images}枚`, 4000);
+    renderStorage();
+  } catch (e) { showError(e, '読み込み中のエラー'); }
+};
+
+$('wipeBtn').onclick = () => { $('wipeConfirm').hidden = !$('wipeConfirm').hidden; };
+$('wipeYes').onclick = async () => {
+  await db.clearAll();
+  $('wipeConfirm').hidden = true;
+  toast('全データを削除しました');
+  renderStorage();
+};
+
+// ---------- 起動 ----------
+
+(async () => {
+  try {
+    await db.openDB();
+    if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
+    await loadDraft();
+    await renderCaptures();
+  } catch (e) {
+    showError(e, '起動時のエラー');
+  }
+})();
+
+// テスト用（自動テストから取り込みを呼ぶため）
+window.__mercolle = { runImport, store, db, get draft() { return draft; } };
