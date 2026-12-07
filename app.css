@@ -134,3 +134,8 @@ main { max-width: 1100px; margin: 0 auto; padding: 12px 16px; }
 #installBtn { margin-bottom: 12px; }
 .tag.pf { border-color: var(--accent); color: var(--accent); }
 #pfFilter { width: 100%; margin-top: 8px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); font-size: 15px; }
+
+/* v1.6.0 照合タブ */
+.cgroup > summary { padding: 12px 14px; line-height: 1.6; }
+.cgroup .clist { padding: 0 10px 4px; }
+.cgroup .ritem { margin-bottom: 10px; }

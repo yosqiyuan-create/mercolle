@@ -4,7 +4,6 @@ import { importVideo, importPhotos, restoreDupe } from './importer.js';
 import * as PF from './platforms.js';
 import { itemKey, yen } from './parse.js';
 import * as store from './store.js';
-import * as shots from './shotlist.js';
 
 const $ = id => document.getElementById(id);
 const VERSION = self.MERCOLLE_VERSION || '?';
@@ -159,7 +158,7 @@ if ('serviceWorker' in navigator) {
   }).catch(e => console.warn('Service Worker 登録失敗', e));
 }
 
-// ---------- 端末名（iPhone とタブレットのデータを JSON でやり取りする時の目印） ----------
+// ---------- 端末の種類（iPhone とタブレットのデータを合体した時の目印） ----------
 
 function autoDeviceName() {
   const ua = navigator.userAgent;
@@ -168,17 +167,8 @@ function autoDeviceName() {
   if (/Android/.test(ua)) return /Mobile/.test(ua) ? 'Android' : 'Androidタブレット';
   return 'PC';
 }
-function deviceName() { return (LS.get('deviceName', '') || '').trim() || autoDeviceName(); }
-
-// ---------- Android 等で「ホーム画面に追加」ボタンを出す ----------
-
-let installEvt = null;
-window.addEventListener('beforeinstallprompt', e => {
-  e.preventDefault();
-  installEvt = e;
-  $('installBtn').hidden = false;
-});
-window.addEventListener('appinstalled', () => { $('installBtn').hidden = true; installEvt = null; toast('ホーム画面に追加しました'); });
+// 端末の種類はアプリが自分で判定して記録に付ける
+function deviceName() { return autoDeviceName(); }
 
 // ---------- タブ ----------
 
@@ -188,18 +178,17 @@ document.querySelectorAll('.tabs button').forEach(b => {
 function switchTab(name) {
   document.querySelectorAll('.tabs button').forEach(x => x.classList.toggle('on', x.dataset.tab === name));
   document.querySelectorAll('.tab').forEach(s => { s.hidden = s.id !== 'tab-' + name; });
-  if (name === 'data') renderData();
-  if (name === 'settings') renderStorage();
+  if (name === 'check') renderCheck();
+  if (name === 'settings') renderOther();
   if (name === 'import') renderCaptures();
-  if (name === 'shots') renderShots();
 }
 
 // ---------- 取り込みタブ ----------
 
 $('keyword').value = LS.get('keyword', '');
-$('interval').value = LS.get('interval', '0.4');
 $('keyword').addEventListener('input', () => LS.set('keyword', $('keyword').value));
-$('interval').addEventListener('change', () => LS.set('interval', $('interval').value));
+// 動画のフレーム間隔はアプリ側で固定（利用者が触るツマミにしない）
+const VIDEO_INTERVAL = 0.4;
 
 // ---------- プラットフォーム ----------
 // ボタンは各サービスの検索画面を開くだけ（本人が見る）。アプリから取りに行く事はしない
@@ -262,7 +251,7 @@ async function runImport(input) {
   let wake = null;
   try { if (navigator.wakeLock) wake = await navigator.wakeLock.request('screen'); } catch (_) {}
   try {
-    const interval = Math.min(2, Math.max(0.15, parseFloat($('interval').value) || 0.4));
+    const interval = VIDEO_INTERVAL;
     const common = {
       interval,
       rules: pf.rules,
@@ -531,7 +520,7 @@ $('reviewSave').onclick = async () => {
   b.dataset.armed = '';
   b.disabled = true;
   try {
-    const { capture, saved } = await store.saveCapture({
+    const { capture } = await store.saveCapture({
       items: draft.items,
       label: draft.label,
       videoName: draft.videoName,
@@ -545,10 +534,6 @@ $('reviewSave').onclick = async () => {
     let msg = `${capture.count}件を保存しました`;
     if (capture.soldNow) msg += `・前回から売れた ${capture.soldNow}件`;
     if (capture.disappeared.length) msg += `・消えた ${capture.disappeared.length}件`;
-    try {
-      const done = await shots.autoCheck(capture, saved);
-      if (done.length) msg += `・撮る物リスト「${done.join('」「')}」を撮影済みにしました`;
-    } catch (e) { console.warn(e); }
     toast(msg, 5000);
   } catch (e) {
     showError(e, '保存中のエラー');
@@ -557,91 +542,153 @@ $('reviewSave').onclick = async () => {
   }
 };
 
-// ---------- データタブ ----------
-
-let qTimer = null;
-$('q').addEventListener('input', () => { clearTimeout(qTimer); qTimer = setTimeout(renderData, 250); });
+// ---------- 照合タブ（保存後の見比べ・修正・削除） ----------
+// 保存した記録を、元の写真（その商品の切り出し画像）と並べて、取り込みごとにまとめて出す
 
 const changeLabel = it => {
   if (it.change === 'sold' && it.soldWindow) return `<span class="tag sold">売れた確定 ${esc(fmtDay(it.soldWindow.from))}〜${esc(fmtDay(it.soldWindow.to))}</span>`;
-  if (it.gone) return `<span class="tag warn">消えた（取り下げ等の可能性）${esc(fmtDay(it.gone.from))}〜${esc(fmtDay(it.gone.to))}</span>`;
-  if (it.change === 'still') return `<span class="tag">前回から販売中</span>`;
+  if (it.gone) return `<span class="tag warn">消えた ${esc(fmtDay(it.gone.from))}〜${esc(fmtDay(it.gone.to))}</span>`;
   return '';
 };
 
-async function renderData() {
-  const { groups, total } = await store.search($('q').value, $('pfFilter').value);
-  $('totals').innerHTML = `該当 <b>${total.count}</b>件（売れた ${total.soldCount}件）・売れた価格 平均 <b>${yen(total.soldMean)}</b>／中央値 <b>${yen(total.soldMedian)}</b>`;
-  $('groups').innerHTML = groups.length ? groups.slice(0, 200).map((g, gi) => `
-    <details class="group" data-gi="${gi}">
-      <summary>
-        <div class="gname">${esc(g.name || '（商品名なし）')}</div>
-        <div class="gstats">件数 <b>${g.count}</b>（売れた ${g.soldCount}）・売れた価格 平均 <b>${yen(g.soldMean)}</b>／中央値 <b>${yen(g.soldMedian)}</b></div>
-      </summary>
-      <div class="obslist"></div>
-    </details>`).join('') : '<div class="card hint">データがありません。</div>';
-  $('groups').querySelectorAll('details.group').forEach(d => {
-    d.addEventListener('toggle', async () => {
-      if (!d.open || d.dataset.loaded) return;
-      d.dataset.loaded = '1';
-      const g = groups[+d.dataset.gi];
-      const box = d.querySelector('.obslist');
-      box.innerHTML = g.items.map(it => `
-        <div class="obs" data-id="${it.id}">
-          <img alt="" data-img="${it.imageId}">
-          <div>
-            <div>${esc(fmtDate(it.capturedAt))} ${pfTag(it)}${it.device ? '<span class="tag">' + esc(it.device) + '</span> ' : ''}${it.label ? '「' + esc(it.label) + '」' : ''}</div>
-            <div><b>${esc(yen(it.price))}</b> ${it.sold ? '<span class="tag sold">SOLD</span>' : '<span class="tag">販売中</span>'} ${changeLabel(it)}</div>
-            <button class="btn danger small obsdel">この記録を削除</button>
-          </div>
-        </div>`).join('');
-      for (const img of box.querySelectorAll('img[data-img]')) {
-        const blob = await store.imageBlob(img.dataset.img);
-        if (blob) img.src = URL.createObjectURL(blob);
-      }
-    });
+let checkItems = new Map();   // id → 記録
+let checkSel = null;          // 選択中（削除ボタンを出している）記録
+const checkUrls = [];
+
+function checkItemHTML(it) {
+  const sel = checkSel === it.id;
+  return `
+  <div class="ritem${sel ? ' sel' : ''}" data-id="${esc(it.id)}">
+    <div class="rimg" data-act="select"><img alt="" data-img="${esc(it.imageId)}"></div>
+    <div class="rdata" data-act="select">
+      <div class="rname" data-act="name">${it.name ? esc(it.name) : '<span class="hint">商品名？</span>'}</div>
+      <div class="rprice" data-act="price">${it.price === null || it.price === undefined ? '<span class="hint">価格？</span>' : esc(yen(it.price))}</div>
+      <div class="rmeta">
+        <span class="tag ${it.sold ? 'sold' : 'unsold'}" data-act="sold">${it.sold ? 'SOLD' : '販売中'}</span>
+        ${changeLabel(it)}
+      </div>
+      <button class="btn danger rdel" data-act="delete">削除</button>
+    </div>
+  </div>`;
+}
+
+async function loadImages(root) {
+  for (const img of root.querySelectorAll('img[data-img]:not([src])')) {
+    const blob = await store.imageBlob(img.dataset.img);
+    if (blob) { const u = URL.createObjectURL(blob); checkUrls.push(u); img.src = u; }
+  }
+}
+
+async function renderCheck() {
+  while (checkUrls.length) URL.revokeObjectURL(checkUrls.pop());
+  checkSel = null;
+  const [items, caps] = await Promise.all([db.getAll('items'), store.captures()]);
+  checkItems = new Map(items.map(i => [i.id, i]));
+  const byCap = new Map();
+  for (const it of items) {
+    const k = it.captureId || '';
+    if (!byCap.has(k)) byCap.set(k, []);
+    byCap.get(k).push(it);
+  }
+  const groups = caps.filter(c => byCap.has(c.id)).map(c => ({ cap: c, items: byCap.get(c.id) }));
+  // 取り込みの記録が無い物（読み込んだデータ等）は最後にまとめる
+  const known = new Set(caps.map(c => c.id));
+  const rest = items.filter(i => !known.has(i.captureId || ''));
+  if (rest.length) groups.push({ cap: null, items: rest });
+  $('checkList').innerHTML = groups.length ? groups.map((g, gi) => {
+    const c = g.cap;
+    const head = c
+      ? `<b>${esc(fmtDate(c.capturedAt))}</b> ${pfTag(c)}${c.label ? '「' + esc(c.label) + '」' : ''} <span class="hint">${g.items.length}件</span>`
+      : `<b>その他の記録</b> <span class="hint">${g.items.length}件</span>`;
+    return `<details class="group cgroup" data-gi="${gi}"${gi === 0 ? ' open' : ''}><summary>${head}</summary><div class="clist"></div></details>`;
+  }).join('') : '<div class="card hint">記録はありません。</div>';
+  const fill = async d => {
+    if (d.dataset.loaded) return;
+    d.dataset.loaded = '1';
+    const g = groups[+d.dataset.gi];
+    g.items.sort((a, b) => (a.price ?? 0) - (b.price ?? 0) || String(a.name).localeCompare(String(b.name), 'ja'));
+    const box = d.querySelector('.clist');
+    box.innerHTML = g.items.map(checkItemHTML).join('');
+    await loadImages(box);
+  };
+  $('checkList').querySelectorAll('details.cgroup').forEach(d => {
+    d.addEventListener('toggle', () => { if (d.open) fill(d); });
+    if (d.open) fill(d);
   });
 }
 
-$('groups').addEventListener('click', async ev => {
-  const obs = ev.target.closest('.obs');
-  if (!obs) return;
-  if (ev.target.closest('.obsdel')) {
-    await store.deleteItem(obs.dataset.id);
-    obs.remove();
+async function rerenderCheckItem(id) {
+  const el = $('checkList').querySelector(`.ritem[data-id="${CSS.escape(id)}"]`);
+  const it = checkItems.get(id);
+  if (!el || !it) return;
+  const src = el.querySelector('img') && el.querySelector('img').getAttribute('src');
+  el.outerHTML = checkItemHTML(it);
+  const nel = $('checkList').querySelector(`.ritem[data-id="${CSS.escape(id)}"]`);
+  if (nel && src) nel.querySelector('img').src = src;
+}
+
+async function saveCheckItem(it, patch) {
+  Object.assign(it, patch);
+  await store.updateItem(it.id, patch);
+  const fresh = await db.get('items', it.id);
+  if (fresh) checkItems.set(it.id, fresh);
+  await rerenderCheckItem(it.id);
+}
+
+$('checkList').addEventListener('click', async ev => {
+  if (ev.target.closest('input')) return;
+  const card = ev.target.closest('.ritem');
+  if (!card) return;
+  const id = card.dataset.id;
+  const it = checkItems.get(id);
+  if (!it) return;
+  const act = ev.target.closest('[data-act]')?.dataset.act;
+  if (act === 'delete') {
+    // 2段目：削除の確定
+    await store.deleteItem(id);
+    checkItems.delete(id);
+    checkSel = null;
+    card.remove();
     toast('削除しました');
     return;
   }
-  const was = obs.classList.contains('sel');
-  $('groups').querySelectorAll('.obs.sel').forEach(o => o.classList.remove('sel'));
-  if (!was) obs.classList.add('sel');
+  if (act === 'sold') { await saveCheckItem(it, { sold: !it.sold }); return; }
+  if (act === 'price' || act === 'name') {
+    const target = card.querySelector(act === 'price' ? '.rprice' : '.rname');
+    const input = document.createElement('input');
+    input.className = 'edit';
+    input.type = 'text';
+    if (act === 'price') { input.inputMode = 'numeric'; input.pattern = '[0-9]*'; input.value = it.price ?? ''; }
+    else input.value = it.name || '';
+    target.replaceWith(input);
+    input.focus();
+    let done = false;
+    const commit = async () => {
+      if (done) return; done = true;
+      if (act === 'price') {
+        const digits = input.value.normalize('NFKC').replace(/[^\d]/g, '');
+        await saveCheckItem(it, { price: digits ? parseInt(digits, 10) : null });
+      } else await saveCheckItem(it, { name: input.value.trim() });
+    };
+    input.addEventListener('blur', commit);
+    input.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); input.blur(); } });
+    return;
+  }
+  // 1段目：選択（もう一度タップで解除）
+  const prev = checkSel;
+  checkSel = checkSel === id ? null : id;
+  if (prev && prev !== id) await rerenderCheckItem(prev);
+  await rerenderCheckItem(id);
 });
 
-// ---------- 設定タブ ----------
-
-async function renderStorage() {
-  const items = await db.getAll('items');
-  const caps = await db.getAll('captures');
-  const devs = [...new Set(items.map(i => i.device).filter(Boolean))];
-  let s = `この端末：${esc(deviceName())}<br>保存件数 ${items.length}件・取り込み ${caps.length}回${devs.length ? '（' + devs.map(esc).join('・') + ' の分を含む）' : ''}`;
-  try {
-    if (navigator.storage && navigator.storage.estimate) {
-      const est = await navigator.storage.estimate();
-      s += `<br>使用量 約 ${(est.usage / 1048576).toFixed(1)}MB`;
-    }
-    if (navigator.storage && navigator.storage.persisted) {
-      const p = await navigator.storage.persisted();
-      s += `<br>永続化：${p ? '有効' : '未許可'}`;
-    }
-  } catch (_) {}
-  $('storageInfo').innerHTML = s;
-}
+// ---------- 設定タブ（データの出し入れと「その他」ボタン） ----------
 
 $('exportBtn').onclick = async () => {
   try {
-    const blob = await store.exportJSON({ withImages: $('withImages').checked, device: deviceName() });
+    // 元画像は照合に要るので、常に含める
+    const blob = await store.exportJSON({ withImages: true, device: deviceName() });
     const d = new Date();
-    const dn = deviceName().replace(/[^\w\u3040-\u30ff\u4e00-\u9fff-]/g, '');
+    const dn = deviceName().replace(/[^\w぀-ヿ一-鿿-]/g, '');
     const name = `mercolle-${dn}-${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}.json`;
     const file = new File([blob], name, { type: 'application/json' });
     if (navigator.canShare && navigator.canShare({ files: [file] })) {
@@ -663,137 +710,29 @@ $('importInput').onchange = async () => {
   if (!f) return;
   try {
     const r = await store.importJSON(await f.text());
-    toast(`読み込みました：商品 ${r.items}件・取り込み ${r.captures}回・画像 ${r.images}枚`, 4000);
-    renderStorage();
+    toast(`読み込みました：${r.items}件`, 4000);
   } catch (e) { showError(e, '読み込み中のエラー'); }
 };
 
-$('wipeBtn').onclick = () => { $('wipeConfirm').hidden = !$('wipeConfirm').hidden; };
-$('wipeYes').onclick = async () => {
-  await db.clearAll();
-  $('wipeConfirm').hidden = true;
-  toast('全データを削除しました');
-  renderStorage();
-};
-
-$('pfFilter').innerHTML = '<option value="">すべてのプラットフォーム</option>' + PF.allPlatforms().map(p => `<option value="${p.id}">${esc(p.short)}</option>`).join('');
-$('pfFilter').onchange = renderData;
-const oth = PF.getOther();
-$('otherName').value = oth.name; $('otherUrl').value = oth.url;
-const saveOther = () => { PF.setOther({ name: $('otherName').value, url: $('otherUrl').value }); renderPlatforms(); };
-$('otherName').addEventListener('change', saveOther);
-$('otherUrl').addEventListener('change', saveOther);
-renderPlatforms();
-
-$('deviceName').value = LS.get('deviceName', '');
-$('deviceName').placeholder = autoDeviceName();
-$('deviceName').addEventListener('change', () => { LS.set('deviceName', $('deviceName').value.trim()); renderStorage(); });
-
-$('installBtn').onclick = async () => {
-  if (!installEvt) return;
-  installEvt.prompt();
-  try { await installEvt.userChoice; } catch (_) {}
-  installEvt = null;
-  $('installBtn').hidden = true;
-};
-
-// ---------- 撮る物リスト ----------
-
-let shotState = { lists: [], currentId: null };
-
-function mercariSearchURL(term) { return 'https://jp.mercari.com/search?keyword=' + encodeURIComponent(term); }
-
-async function renderShots() {
-  shotState = await shots.loadAll();
-  const st = shotState;
-  const sel = $('shotSelect');
-  sel.innerHTML = st.lists.map(l => `<option value="${esc(l.id)}"${l.id === st.currentId ? ' selected' : ''}>${esc(l.title)}${l.id === st.currentId ? '（表示中）' : ''}</option>`).join('');
-  sel.parentElement.hidden = st.lists.length < 2;
-  const l = st.lists.find(x => x.id === st.currentId);
-  $('shotDelete').parentElement.hidden = !l;
-  if (!l) {
-    $('shotTitle').textContent = '撮る物リスト';
-    $('shotIntro').innerHTML = '';
-    $('shotProgress').innerHTML = '';
-    $('shotSections').innerHTML = '';
-    return;
-  }
-  const checks = l.checks || {};
-  const all = l.sections.flatMap(s => s.items);
-  const doneN = all.filter(it => shots.isChecked(checks[shots.termKey(it.term)])).length;
-  $('shotTitle').textContent = l.title;
-  $('shotIntro').innerHTML = (l.intro || []).map(t => `<p>${esc(t)}</p>`).join('');
-  $('shotProgress').innerHTML = `撮影済み <b>${doneN}</b> / ${all.length}件`;
-  // 「撮る時の決まり」は撮る前に目に入るよう、撮る物より先に表示する
-  const isRuleSec = s => !s.items.length && /決まり|ルール|撮り方/.test(s.heading);
-  const ordered = [...l.sections.filter(isRuleSec), ...l.sections.filter(s => !isRuleSec(s))];
-  $('shotSections').innerHTML = ordered.map(s => {
-    if (!s.items.length) {
-      const isRule = /決まり|ルール|撮り方/.test(s.heading);
-      return `<div class="card shotsec${isRule ? ' rulecard' : ''}"><h2>${esc(s.heading)}</h2><ul class="rules">${s.notes.map(n => `<li>${esc(n)}</li>`).join('')}</ul></div>`;
-    }
-    return `<div class="card shotsec"><h2>${esc(s.heading)}</h2>
-      ${s.notes.length ? `<ul class="rules">${s.notes.map(n => `<li>${esc(n)}</li>`).join('')}</ul>` : ''}
-      ${s.items.map(it => {
-        const c = checks[shots.termKey(it.term)];
-        const on = shots.isChecked(c);
-        let stat = '<div class="shotstat none">まだ撮っていません</div>';
-        if (on && c.auto) stat = `<div class="shotstat">✓ 取り込み済み ${esc(fmtDay(c.auto.at))}（${c.auto.captures}回・${c.auto.items}件・SOLD ${c.auto.sold}件）${c.manual ? '' : ''}</div>`;
-        else if (on) stat = `<div class="shotstat">✓ 撮影済み（手動）${c.at ? esc(fmtDay(c.at)) : ''}</div>`;
-        return `<div class="shotitem" data-term="${esc(it.term)}">
-          <button class="chk${on ? ' on' : ''}" data-act="chk" aria-label="撮影済みの印">✓</button>
-          <div>
-            <a class="term" data-act="open" href="${esc(mercariSearchURL(it.term))}" target="_blank" rel="noopener">${it.no ? it.no + '. ' : ''}${esc(it.term)}</a>
-            ${it.note ? `<div class="shotnote">${esc(it.note)}</div>` : ''}
-            ${stat}
-          </div>
-        </div>`;
-      }).join('')}
-    </div>`;
-  }).join('');
+function renderOther() {
+  const o = PF.getOther();
+  $('otherName').value = o.name || '';
+  $('otherUrl').value = o.sample || '';
+  $('otherState').textContent = o.url ? `登録済み` : '';
 }
-
-$('shotSections').addEventListener('click', async ev => {
-  const row = ev.target.closest('.shotitem');
-  if (!row) return;
-  const act = ev.target.closest('[data-act]')?.dataset.act;
-  const term = row.dataset.term;
-  if (act === 'open') {
-    // メルカリを開くだけ（本人が見る）。検索ワードを取り込みタブにも入れておき、取り込み時の突き合わせに使う
-    $('keyword').value = term;
-    LS.set('keyword', term);
-    updatePfLinks();
-    selectPf('mercari');
-    return;
-  }
-  if (act === 'chk') {
-    await shots.toggleManual(shotState.currentId, term);
-    renderShots();
-  }
-});
-
-$('shotSelect').onchange = async () => { await shots.setCurrent($('shotSelect').value); renderShots(); };
-
-async function pasteList(mode) {
-  const t = $('shotPaste').value.trim();
-  if (!t) { toast('リストの文章を貼り付けてください'); return; }
+$('otherSave').onclick = () => {
+  const name = $('otherName').value.trim();
+  const pasted = $('otherUrl').value.trim();
   try {
-    await shots.addList(t, mode);
-    $('shotPaste').value = '';
-    toast(mode === 'replace' ? 'リストを置き換えました' : '新しいリストを追加しました');
-    renderShots();
-    window.scrollTo(0, 0);
-  } catch (e) { showError(e, 'リストの読み取りエラー'); }
-}
-$('shotAdd').onclick = () => pasteList('add');
-$('shotReplace').onclick = () => pasteList('replace');
-$('shotDelete').onclick = () => { $('shotDeleteConfirm').hidden = !$('shotDeleteConfirm').hidden; };
-$('shotDeleteYes').onclick = async () => {
-  await shots.deleteList(shotState.currentId);
-  $('shotDeleteConfirm').hidden = true;
-  toast('リストを削除しました');
-  renderShots();
+    if (!pasted) { PF.setOther({ name, url: '', sample: '' }); renderPlatforms(); renderOther(); toast('登録を消しました'); return; }
+    const t = PF.templateFromURL(pasted, $('keyword').value.trim());
+    PF.setOther({ name, url: t.url, sample: pasted });
+    renderPlatforms();
+    renderOther();
+    toast(`登録しました（検索ワード「${t.word}」の所を入れ替えます）`, 4000);
+  } catch (e) { showError(e, '「その他」の登録'); }
 };
+renderPlatforms();
 
 // ---------- 起動 ----------
 
@@ -803,11 +742,12 @@ $('shotDeleteYes').onclick = async () => {
     if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
     await loadDraft();
     await renderCaptures();
-    await shots.ensureDefault();
+    // v1.6.0 で撮る物リストは廃止（リストだけ消す。保存した記録と画像はそのまま）
+    db.del('meta', 'shotlists').catch(() => {});
   } catch (e) {
     showError(e, '起動時のエラー');
   }
 })();
 
 // テスト用（自動テストから取り込みを呼ぶため）
-window.__mercolle = { runImport, store, db, shots, get draft() { return draft; } };
+window.__mercolle = { runImport, store, db, get draft() { return draft; } };

@@ -48,86 +48,35 @@
     </div>
   </section>
 
-  <!-- 撮る物リスト -->
-  <section id="tab-shots" class="tab" hidden>
-    <div class="card">
-      <div class="shothead">
-        <select id="shotSelect" aria-label="リストを選ぶ"></select>
-      </div>
-      <h2 id="shotTitle">撮る物リスト</h2>
-      <div id="shotIntro" class="listtext"></div>
-      <div id="shotProgress" class="totals"></div>
-    </div>
-    <div id="shotSections"></div>
-    <details class="card">
-      <summary><b>新しいリストを貼り付け</b></summary>
-      <textarea id="shotPaste" rows="8" placeholder="# 撮る物リスト 第2回 …"></textarea>
-      <button id="shotAdd" class="btn primary block">新しいリストとして追加</button>
-      <button id="shotReplace" class="btn block">表示中のリストを置き換え</button>
-    </details>
-    <div class="card">
-      <button id="shotDelete" class="btn danger block">表示中のリストを削除</button>
-      <div id="shotDeleteConfirm" hidden>
-        <button id="shotDeleteYes" class="btn danger block">削除を確定</button>
-      </div>
-    </div>
-  </section>
-
-  <!-- データ -->
-  <section id="tab-data" class="tab" hidden>
-    <div class="card">
-      <input id="q" type="search" placeholder="商品名で検索" autocomplete="off">
-      <select id="pfFilter" aria-label="プラットフォーム"></select>
-      <div id="totals" class="totals"></div>
-    </div>
-    <div id="groups"></div>
+  <!-- 照合（保存後の見比べ・修正・削除） -->
+  <section id="tab-check" class="tab" hidden>
+    <div id="checkList"></div>
   </section>
 
   <!-- 設定 -->
   <section id="tab-settings" class="tab" hidden>
     <div class="card">
-      <label class="field">端末名
-        <input id="deviceName" type="text" autocomplete="off">
-      </label>
+      <button id="exportBtn" class="btn primary block">データを書き出す</button>
+      <input id="importInput" type="file" accept="application/json,.json" hidden>
+      <button id="importBtn" class="btn block">データを読み込む</button>
     </div>
     <div class="card">
       <h2>「その他」ボタン</h2>
       <label class="field">名前
         <input id="otherName" type="text" placeholder="例：オークファン" autocomplete="off">
       </label>
-      <label class="field">検索URL（検索ワードの所を {q} に）
-        <input id="otherUrl" type="url" placeholder="https://example.com/search?q={q}" autocomplete="off" inputmode="url">
+      <label class="field">そのサイトで検索した結果画面の URL
+        <input id="otherUrl" type="url" placeholder="https://" autocomplete="off" inputmode="url">
       </label>
-    </div>
-    <div class="card">
-      <label class="field">動画のフレーム間隔（秒）
-        <input id="interval" type="number" min="0.15" max="2" step="0.05" value="0.4" inputmode="decimal">
-      </label>
-    </div>
-    <div class="card">
-      <h2>JSON</h2>
-      <label class="check"><input id="withImages" type="checkbox" checked> 元画像も含める</label>
-      <button id="exportBtn" class="btn primary block">書き出す</button>
-      <input id="importInput" type="file" accept="application/json,.json" hidden>
-      <button id="importBtn" class="btn block">読み込む</button>
-    </div>
-    <div class="card">
-      <div id="storageInfo">—</div>
-    </div>
-    <button id="installBtn" class="btn block" hidden>ホーム画面に追加</button>
-    <div class="card">
-      <button id="wipeBtn" class="btn danger block">全データを削除</button>
-      <div id="wipeConfirm" hidden>
-        <button id="wipeYes" class="btn danger block">削除を確定（元に戻せません）</button>
-      </div>
+      <button id="otherSave" class="btn block">登録</button>
+      <div id="otherState" class="hint"></div>
     </div>
   </section>
 </main>
 
 <nav class="tabs">
   <button data-tab="import" class="on">取り込み</button>
-  <button data-tab="shots">撮る物</button>
-  <button data-tab="data">データ</button>
+  <button data-tab="check">照合</button>
   <button data-tab="settings">設定</button>
 </nav>
 

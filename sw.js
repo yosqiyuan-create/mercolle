@@ -1,6 +1,6 @@
 // メルコレ Service Worker（オフライン動作と、新しい版の検出）
 // バージョンを上げる時は、この VERSION と version.js の両方を同じ値にする（tools/check.mjs で確認できます）。
-const VERSION = '1.5.0';
+const VERSION = '1.6.0';
 const CACHE = 'mercolle-' + VERSION;
 
 const ASSETS = [
@@ -16,9 +16,7 @@ const ASSETS = [
   'js/ocr.js',
   'js/importer.js',
   'js/store.js',
-  'js/shotlist.js',
   'js/platforms.js',
-  'lists/2026-12-02.md',
   'icons/icon-192.png',
   'icons/icon-512.png',
   'icons/apple-touch-icon.png',

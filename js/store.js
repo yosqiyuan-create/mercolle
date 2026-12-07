@@ -183,8 +183,6 @@ export async function exportJSON({ withImages, device }) {
     note: '価格は円（整数）。sold=true は SOLD 表示あり。soldWindow は「前回未販売→今回SOLD」の間に売れた期間。gone は前回あって今回見当たらない（取り下げ等の可能性、目安）。device は取り込んだ端末。platform はサービス（mercari / yfleamarket / rakuma / yauction / other。無い物は mercari）。',
     captures: caps, items,
   };
-  const sl = await db.get('meta', 'shotlists');
-  if (sl) out.shotlists = { lists: sl.lists || [], currentId: sl.currentId || null };
   if (withImages) {
     const imgs = await db.getAll('images');
     out.images = [];
@@ -207,24 +205,7 @@ export async function importJSON(text) {
     ops.push({ store: 'items', value: { ...it, key: itemKey(it.name, it.price) } });
   }
   for (const im of data.images || []) ops.push({ store: 'images', value: { id: im.id, blob: base64ToBlob(im.data, im.type) } });
-  // 撮る物リスト：同じリスト（id）は撮影済みの印をまとめ、無いリストは追加する
-  if (data.shotlists && Array.isArray(data.shotlists.lists)) {
-    const cur = (await db.get('meta', 'shotlists')) || { k: 'shotlists', lists: [], currentId: null };
-    for (const l of data.shotlists.lists) {
-      const mine = cur.lists.find(x => x.id === l.id);
-      if (!mine) { cur.lists.push(l); continue; }
-      mine.checks = mine.checks || {};
-      for (const [k, c] of Object.entries(l.checks || {})) {
-        const m = mine.checks[k];
-        if (!m) { mine.checks[k] = c; continue; }
-        m.manual = m.manual || c.manual;
-        if (c.auto && (!m.auto || c.auto.at > m.auto.at)) m.auto = c.auto;
-        if (m.manual || m.auto) m.off = false;
-      }
-    }
-    if (!cur.currentId && cur.lists[0]) cur.currentId = cur.lists[0].id;
-    ops.push({ store: 'meta', value: cur });
-  }
+  // 撮る物リスト（v1.5.0 までの書き出しに入っている shotlists）は v1.6.0 で廃止したので読み込まない
   await db.writeMany(ops);
   return { items: data.items.length, captures: (data.captures || []).length, images: (data.images || []).length };
 }
