@@ -1,6 +1,7 @@
 // 保存・前回との突き合わせ・集計・JSON 書き出し/読み込み
 import * as db from './db.js';
 import { itemKey, normName, mean, median } from './parse.js';
+import { platformOf } from './platforms.js';
 
 function uid() { return Date.now().toString(36) + Math.random().toString(36).slice(2, 8); }
 
@@ -16,11 +17,13 @@ export async function latestByKey() {
 }
 
 // 確認画面で確定した下書きを保存する
-export async function saveCapture({ items, label, videoName, dupCount, capturedAt, device }) {
+export async function saveCapture({ items, label, videoName, dupCount, capturedAt, device, platform, source }) {
   const now = capturedAt || new Date().toISOString();
   const captureId = uid();
   const lbl = (label || '').trim();
-  const allPrev = await db.getAll('items');
+  const pf = platform || 'mercari';
+  // 前回との突き合わせは同じプラットフォームの中だけで行う（出品は各サービスごとに別物のため）
+  const allPrev = (await db.getAll('items')).filter(it => platformOf(it) === pf);
   const latest = new Map();
   for (const it of allPrev) {
     // 同じ検索ワードの観測を優先して突き合わせる
@@ -40,7 +43,7 @@ export async function saveCapture({ items, label, videoName, dupCount, capturedA
     const imageId = 'img_' + id;
     const rec = {
       id, key, name: d.name, price: d.price, sold: !!d.sold,
-      capturedAt: now, captureId, label: lbl, imageId, device: device || '',
+      capturedAt: now, captureId, label: lbl, imageId, device: device || '', platform: pf,
       thumbHash: d.thumbHash || null,
       listingId: prev ? (prev.listingId || prev.id) : id,
       prevId: prev ? prev.id : null,
@@ -71,7 +74,7 @@ export async function saveCapture({ items, label, videoName, dupCount, capturedA
   // 前回（同じ検索ワード）にあった未販売の商品で、今回見当たらない物 → 取り下げ等の可能性（目安）
   const disappeared = [];
   if (lbl) {
-    const captures = (await db.getAll('captures')).filter(c => c.label === lbl).sort((a, b) => (a.capturedAt < b.capturedAt ? 1 : -1));
+    const captures = (await db.getAll('captures')).filter(c => c.label === lbl && platformOf(c) === pf).sort((a, b) => (a.capturedAt < b.capturedAt ? 1 : -1));
     const prevCap = captures[0];
     if (prevCap) {
       for (const it of allPrev) {
@@ -82,7 +85,7 @@ export async function saveCapture({ items, label, videoName, dupCount, capturedA
     }
   }
   const cap = {
-    id: captureId, capturedAt: now, label: lbl, videoName: videoName || '', device: device || '',
+    id: captureId, capturedAt: now, label: lbl, videoName: videoName || '', device: device || '', platform: pf, source: source || '',
     count: items.length, dupCount: dupCount || 0, soldNow, disappeared,
   };
   ops.push({ store: 'captures', value: cap });
@@ -110,8 +113,8 @@ export async function imageBlob(imageId) {
 }
 
 // 商品名で検索して、商品名ごとに集計する（判断は Muse が行うので、ここは表示用の集計まで）
-export async function search(q) {
-  const items = await db.getAll('items');
+export async function search(q, platform) {
+  const items = (await db.getAll('items')).filter(i => !platform || platformOf(i) === platform);
   const nq = normName(q);
   const hit = nq ? items.filter(i => normName(i.name).includes(nq)) : items;
   hit.sort((a, b) => (a.capturedAt < b.capturedAt ? 1 : -1));
@@ -177,7 +180,7 @@ export async function exportJSON({ withImages, device }) {
   const [items, caps] = await Promise.all([db.getAll('items'), db.getAll('captures')]);
   const out = {
     app: 'mercolle', format: 1, exportedAt: new Date().toISOString(), exportedFrom: device || '',
-    note: '価格は円（整数）。sold=true は SOLD 表示あり。soldWindow は「前回未販売→今回SOLD」の間に売れた期間。gone は前回あって今回見当たらない（取り下げ等の可能性、目安）。device は取り込んだ端末。',
+    note: '価格は円（整数）。sold=true は SOLD 表示あり。soldWindow は「前回未販売→今回SOLD」の間に売れた期間。gone は前回あって今回見当たらない（取り下げ等の可能性、目安）。device は取り込んだ端末。platform はサービス（mercari / yfleamarket / rakuma / yauction / other。無い物は mercari）。',
     captures: caps, items,
   };
   const sl = await db.get('meta', 'shotlists');

@@ -124,8 +124,9 @@ export function calibrate(imgs) {
   const bg = bgColor(imgs[Math.floor(imgs.length / 2)]);
   const avg = new Float32Array(w);
   const masks = imgs.map(img => contentMask(img, bg));
-  for (const m of masks) {
-    const p = colProfile(m, w, h, Math.round(h * 0.18), Math.round(h * 0.88));
+  for (let mi = 0; mi < masks.length; mi++) {
+    const m = masks[mi], mh = imgs[mi].height; // 写真は1枚ずつ高さが違う事がある
+    const p = colProfile(m, w, mh, Math.round(mh * 0.18), Math.round(mh * 0.88));
     for (let x = 0; x < w; x++) avg[x] += p[x] / masks.length;
   }
   // サムネイル列：左端から最初に内容が濃くなる所 〜 濃さが落ちる所
@@ -148,8 +149,9 @@ export function calibrate(imgs) {
   // 行の高さ H：サムネイル列の連続区間の高さの最頻値
   const allRuns = [];
   const perFrame = [];
-  for (const m of masks) {
-    const rs = runs(rowProfile(m, w, h, sx0, sx1), 0.06).filter(r => r.h > tw * 0.5 && r.h < tw * 1.6);
+  for (let mi = 0; mi < masks.length; mi++) {
+    const m = masks[mi];
+    const rs = runs(rowProfile(m, w, imgs[mi].height, sx0, sx1), 0.06).filter(r => r.h > tw * 0.5 && r.h < tw * 1.6);
     perFrame.push(rs);
     allRuns.push(...rs);
   }
@@ -384,3 +386,26 @@ export function estimateShift(prev, cur) {
 
 // 細かい明るさの格子（ハッシュより厳密な比較用）
 export function fineGrid(img, box, gw, gh) { return grayGrid(img, box, gw, gh); }
+
+// ---------- 写真（スクリーンショット） ----------
+
+// 写真を1枚ずつ、幅 targetW に揃えて ImageData にする
+export async function grabPhoto(file, canvas, targetW) {
+  let bmp;
+  try { bmp = await createImageBitmap(file); }
+  catch (e) { throw new Error(`写真を読み込めませんでした（${file.name || '名前なし'}）: ${e && e.message ? e.message : e}`); }
+  const scale = targetW / bmp.width;
+  const w = Math.round(bmp.width * scale), h = Math.round(bmp.height * scale);
+  if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  ctx.drawImage(bmp, 0, 0, w, h);
+  bmp.close && bmp.close();
+  return ctx.getImageData(0, 0, w, h);
+}
+
+export async function photoSize(file) {
+  const bmp = await createImageBitmap(file);
+  const r = { w: bmp.width, h: bmp.height };
+  bmp.close && bmp.close();
+  return r;
+}

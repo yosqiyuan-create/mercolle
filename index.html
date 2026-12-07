@@ -27,54 +27,23 @@
 <main>
   <!-- 取り込み -->
   <section id="tab-import" class="tab">
-    <div id="installCard" class="card" hidden>
-      このアプリをホーム画面に追加できます。<button id="installBtn" class="btn small primary">ホーム画面に追加</button>
-    </div>
-    <details id="howto" class="card howto">
-      <summary><b>作業の順番</b>（メルコレは「撮る」のではなく「読み取って溜める」アプリです）</summary>
-      <ol>
-        <li>メルカリで調べたい物を検索し、表示を<b>「リスト表示」</b>に切り替える（グリッド表示は商品名が写らないので使わない）</li>
-        <li><b>コントロールセンター</b>から画面収録を開始する（右上から下にスワイプ→二重丸のボタン。3秒後に開始）</li>
-        <li>メルカリの画面に戻って、<b>ゆっくり</b>スクロールして一覧を流す</li>
-        <li>画面収録を停止する（録画ボタンをもう一度タップ、または画面上の赤い表示→「停止」。動画は写真アプリに保存）</li>
-        <li>その動画をメルコレの「録画動画を選ぶ」で取り込むと、読み取りが始まる</li>
-        <li>確認画面で照合してから保存する</li>
-      </ol>
-      <details class="hint">
-        <summary>コントロールセンターに「画面収録」が無い時</summary>
-        <p>画面の右上から下にスワイプしてコントロールセンターを出す → 何も無い所を長押し →「コントロールを追加」→「画面収録」を選ぶ。（アクションボタンには画面収録を割り当てられません）</p>
-        <p>Android タブレットは、画面上端から2回下にスワイプしたクイック設定の「スクリーンレコード」を使います。</p>
-      </details>
-    </details>
-    <div id="draftBanner" class="card warn" hidden>
-      確認待ちの取り込みがあります。<button id="resumeDraft" class="btn small">確認画面を開く</button>
+    <button id="resumeDraft" class="btn block warnbtn" hidden>確認待ちの取り込みを開く</button>
+
+    <div class="card">
+      <input id="keyword" type="search" placeholder="検索ワード" autocomplete="off" aria-label="検索ワード">
+      <div id="pfButtons" class="pfgrid"></div>
     </div>
 
     <div class="card">
-      <h2>1. メルカリで検索して録画</h2>
-      <label class="field">検索ワード（あとで同じ検索を撮り直した時の突き合わせに使います）
-        <input id="keyword" type="search" placeholder="例：ポケモンカード 151" autocomplete="off">
-      </label>
-      <a id="openMercari" class="btn primary block" href="https://jp.mercari.com/" target="_blank" rel="noopener">メルカリを開く</a>
-      <p class="hint">検索結果は<b>リスト表示</b>にしてください（グリッド表示は商品名が写りません）。<br>iPhone：コントロールセンターの画面収録ボタン（二重丸）で録画開始→ゆっくりスクロール→もう一度タップで停止。<br>Android タブレット：クイック設定の「スクリーンレコード」で録画開始→ゆっくりスクロール→通知から停止。</p>
-    </div>
-
-    <div class="card">
-      <h2>2. 録画を取り込む</h2>
+      <div id="pfChips" class="chips" role="radiogroup" aria-label="取り込むプラットフォーム"></div>
+      <input id="photoInput" type="file" accept="image/*" multiple hidden>
       <input id="videoInput" type="file" accept="video/*" hidden>
-      <button id="pickVideo" class="btn primary block">録画動画を選ぶ</button>
-      <details class="hint">
-        <summary>詳細設定</summary>
-        <label class="field">フレームを切り出す間隔（秒）
-          <input id="interval" type="number" min="0.15" max="2" step="0.05" value="0.4" inputmode="decimal">
-        </label>
-        <p>速くスクロールした録画で取りこぼす場合は小さく（0.25 など）、処理が重い場合は大きくしてください。</p>
-      </details>
-      <p class="hint">動画は端末の中だけで処理します。メルカリへ自動でアクセスする事はありません。</p>
+      <button id="pickPhotos" class="btn primary block big">写真を選ぶ</button>
+      <button id="pickVideo" class="btn block">動画を選ぶ</button>
     </div>
 
     <div class="card">
-      <h2>取り込みの履歴</h2>
+      <h2>取り込み履歴</h2>
       <div id="captureList" class="list"></div>
     </div>
   </section>
@@ -86,21 +55,19 @@
         <select id="shotSelect" aria-label="リストを選ぶ"></select>
       </div>
       <h2 id="shotTitle">撮る物リスト</h2>
-      <div id="shotIntro" class="hint"></div>
+      <div id="shotIntro" class="listtext"></div>
       <div id="shotProgress" class="totals"></div>
     </div>
     <div id="shotSections"></div>
     <details class="card">
-      <summary><b>新しいリストを貼り付け</b>（Muse から届いたリスト）</summary>
-      <p class="hint">Muse のリストの文章をそのまま貼り付けてください。「## 見出し」で区切り、「1. 検索語 — メモ」の行を撮る物として読み取ります。前のリストは消えずに残り、上の選択欄から見られます。</p>
+      <summary><b>新しいリストを貼り付け</b></summary>
       <textarea id="shotPaste" rows="8" placeholder="# 撮る物リスト 第2回 …"></textarea>
       <button id="shotAdd" class="btn primary block">新しいリストとして追加</button>
-      <button id="shotReplace" class="btn block">表示中のリストを置き換え（撮影済みは引き継ぎ）</button>
+      <button id="shotReplace" class="btn block">表示中のリストを置き換え</button>
     </details>
     <div class="card">
       <button id="shotDelete" class="btn danger block">表示中のリストを削除</button>
       <div id="shotDeleteConfirm" hidden>
-        <p class="hint">このリストと撮影済みの印を削除します。取り込んだ相場データは消えません。</p>
         <button id="shotDeleteYes" class="btn danger block">削除を確定</button>
       </div>
     </div>
@@ -110,6 +77,7 @@
   <section id="tab-data" class="tab" hidden>
     <div class="card">
       <input id="q" type="search" placeholder="商品名で検索" autocomplete="off">
+      <select id="pfFilter" aria-label="プラットフォーム"></select>
       <div id="totals" class="totals"></div>
     </div>
     <div id="groups"></div>
@@ -118,29 +86,39 @@
   <!-- 設定 -->
   <section id="tab-settings" class="tab" hidden>
     <div class="card">
-      <h2>この端末の名前</h2>
-      <label class="field">取り込んだデータに記録され、iPhone とタブレットのデータを混ぜた時の目印になります（空欄なら自動）
+      <label class="field">端末名
         <input id="deviceName" type="text" autocomplete="off">
       </label>
     </div>
     <div class="card">
-      <h2>データの書き出し・読み込み</h2>
-      <p class="hint">iPhone とタブレットでデータをやり取りする時、ZimaBoard へ引っ越す時、Muse で解析する時に使います。読み込むと、同じ記録は上書き、それ以外は追加されます（両方の端末の取り込みを1つにまとめられます）。</p>
-      <label class="check"><input id="withImages" type="checkbox" checked> 元画像も含める（ファイルが大きくなります）</label>
-      <button id="exportBtn" class="btn primary block">JSON を書き出す</button>
+      <h2>「その他」ボタン</h2>
+      <label class="field">名前
+        <input id="otherName" type="text" placeholder="例：オークファン" autocomplete="off">
+      </label>
+      <label class="field">検索URL（検索ワードの所を {q} に）
+        <input id="otherUrl" type="url" placeholder="https://example.com/search?q={q}" autocomplete="off" inputmode="url">
+      </label>
+    </div>
+    <div class="card">
+      <label class="field">動画のフレーム間隔（秒）
+        <input id="interval" type="number" min="0.15" max="2" step="0.05" value="0.4" inputmode="decimal">
+      </label>
+    </div>
+    <div class="card">
+      <h2>JSON</h2>
+      <label class="check"><input id="withImages" type="checkbox" checked> 元画像も含める</label>
+      <button id="exportBtn" class="btn primary block">書き出す</button>
       <input id="importInput" type="file" accept="application/json,.json" hidden>
-      <button id="importBtn" class="btn block">JSON を読み込む（追加・上書き）</button>
+      <button id="importBtn" class="btn block">読み込む</button>
     </div>
     <div class="card">
-      <h2>保存状況</h2>
-      <div id="storageInfo" class="hint">—</div>
+      <div id="storageInfo">—</div>
     </div>
+    <button id="installBtn" class="btn block" hidden>ホーム画面に追加</button>
     <div class="card">
-      <h2>全データ削除</h2>
-      <button id="wipeBtn" class="btn danger block">全データを削除する</button>
+      <button id="wipeBtn" class="btn danger block">全データを削除</button>
       <div id="wipeConfirm" hidden>
-        <p class="hint">本当に削除しますか？元に戻せません。先に JSON を書き出しておく事をおすすめします。</p>
-        <button id="wipeYes" class="btn danger block">削除を確定</button>
+        <button id="wipeYes" class="btn danger block">削除を確定（元に戻せません）</button>
       </div>
     </div>
   </section>
@@ -159,7 +137,6 @@
     <h2>取り込み中…</h2>
     <p id="busyPhase">準備中</p>
     <div class="bar"><div id="busyBar"></div></div>
-    <p class="hint">画面を閉じずにお待ちください。初回は文字認識データの準備に少し時間がかかります。</p>
     <button id="cancelBtn" class="btn block">キャンセル</button>
   </div>
 </div>
@@ -175,14 +152,12 @@
   </header>
   <div class="reviewbody">
     <details id="detectBox" class="card">
-      <summary>検出の様子を見る</summary>
-      <p class="hint">緑＝商品画像として検出、橙＝行の間隔から補った行、青＝文字を読む範囲。</p>
+      <summary>検出の様子</summary>
       <img id="detectImg" alt="検出の様子">
     </details>
     <div id="reviewList"></div>
     <details id="dupeBox" class="card">
       <summary id="dupeSummary">重複として除いた分</summary>
-      <p class="hint">スクロールで同じ商品が何度も写った分です。別の商品なのに除かれていたら「別の商品として戻す」を押してください。</p>
       <div id="dupeList"></div>
     </details>
   </div>

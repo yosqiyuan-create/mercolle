@@ -7,7 +7,11 @@ const video = process.argv[2];
 const shots = process.argv[3] || '.';
 // 4番目の引数でアプリ側の画面サイズ（例 1280x800 でタブレット横）
 const [vw, vh] = (process.argv[4] || '390x844').split('x').map(Number);
-const expected = JSON.parse(fs.readFileSync(path.join(path.dirname(video), 'expected.json'), 'utf8'));
+// video が写真のフォルダの時は「写真を選ぶ」で取り込む
+const isPhotos = fs.statSync(video).isDirectory();
+const input = isPhotos ? fs.readdirSync(video).filter(f => /\.png$/i.test(f)).sort().map(f => path.join(video, f)) : video;
+const inputSel = isPhotos ? '#photoInput' : '#videoInput';
+const expected = JSON.parse(fs.readFileSync(path.join(isPhotos ? video + '/..' : path.dirname(video), 'expected.json'), 'utf8'));
 const types = { '.html':'text/html','.js':'text/javascript','.mjs':'text/javascript','.css':'text/css','.json':'application/json','.webmanifest':'application/manifest+json','.png':'image/png','.gz':'application/gzip','.wasm':'application/wasm' };
 const srv = http.createServer((q, s) => {
   let p = decodeURIComponent(new URL(q.url, 'http://x').pathname); if (p.endsWith('/')) p += 'index.html';
@@ -36,7 +40,7 @@ console.log('貼り付け後のリスト数:', await p.locator('#shotSelect opti
 await p.click('.tabs button[data-tab="import"]');
 await p.fill('#keyword', 'ポケモンカード');
 const t0 = Date.now();
-await p.setInputFiles('#videoInput', video);
+await p.setInputFiles(inputSel, input);
 const phaseLog = setInterval(async () => { try { console.log('  …', await p.textContent('#busyPhase')); } catch (_) {} }, 15000);
 await p.waitForSelector('#review:not([hidden]), #errorModal:not([hidden])', { timeout: 600000 });
 clearInterval(phaseLog);
@@ -84,9 +88,31 @@ await p.waitForTimeout(300);
 console.log('手動チェック後:', (await p.textContent('#shotProgress')).split('　')[0]);
 // ２回目の取り込み（同じ動画）で「同じ品の可能性」が出るか
 await p.click('.tabs button[data-tab="import"]');
-await p.setInputFiles('#videoInput', video);
+await p.click('#pfChips .chip[data-pf="yauction"]'); // 2回目はプラットフォームをヤフオクにして取り込む
+await p.setInputFiles(inputSel, input);
 await p.waitForSelector('#review:not([hidden])', { timeout: 600000 });
 console.log('2回目:', await p.textContent('#reviewStats'));
 console.log('同じ品の表示数:', await p.locator('.tag.same').count());
+console.log('プラットフォーム別の検索リンク:', JSON.stringify(await p.$$eval('#pfButtons a', as => as.map(a => a.textContent + '=' + a.getAttribute('href')))));
+await p.screenshot({ path: path.join(shots, 'review2.png') });
+await p.click('#reviewSave');
+await p.waitForSelector('#review[hidden]', { state: 'attached' });
+await p.reload();
+console.log('履歴(再読み込み後):', (await p.$$eval('#captureList .cap', cs => cs.map(c => c.textContent.replace(/\s+/g, ' ').trim()))).join(' | '));
+await p.screenshot({ path: path.join(shots, 'import.png'), fullPage: true });
+// JSON 書き出し → 新しい端末（別の保存領域）で読み込んで合体
+const [dl] = await Promise.all([p.waitForEvent('download'), (async () => { await p.click('.tabs button[data-tab="settings"]'); await p.click('#exportBtn'); })()]);
+const jsonPath = path.join(shots, 'export.json'); await dl.saveAs(jsonPath);
+const ex = JSON.parse(fs.readFileSync(jsonPath, 'utf8'));
+console.log('書き出し:', ex.items.length, '件 / プラットフォーム', JSON.stringify([...new Set(ex.items.map(i => i.platform))]));
+const ctx2 = await b.newContext({ viewport: { width: vw, height: vh } });
+const p2 = await ctx2.newPage(); await p2.goto(url);
+await p2.click('.tabs button[data-tab="settings"]');
+await p2.setInputFiles('#importInput', jsonPath);
+await p2.waitForSelector('#toast:not([hidden])');
+await p2.click('.tabs button[data-tab="data"]'); await p2.waitForTimeout(600);
+console.log('別端末で読み込み後:', await p2.textContent('#totals'));
+await p2.selectOption('#pfFilter', 'yauction'); await p2.waitForTimeout(400);
+console.log('ヤフオクだけ:', await p2.textContent('#totals'));
 console.log('JSエラー:', errors.length ? errors : 'なし');
 await b.close(); srv.close();

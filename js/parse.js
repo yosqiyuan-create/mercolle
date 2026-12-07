@@ -70,13 +70,24 @@ function isNoiseLine(t) {
 }
 
 // lines: [{text, h, y}] (h=行の高さ, y=上端)。価格行は「¥」付き、無ければ文字の大きい数字行。
-export function parseLines(lines) {
+export function parseLines(lines, rules) {
+  const prefer = (rules && rules.pricePrefer) || [];
+  const skip = (rules && rules.skipWords) || [];
   const ls = lines
     .map(l => ({ ...l, text: tidyText(l.text) }))
     .filter(l => l.text.length > 0)
     .sort((a, b) => a.y - b.y);
   let priceIdx = -1;
   let price = null;
+  // プラットフォームの指定（例：ヤフオクの「現在」）がある行を最優先
+  if (prefer.length) ls.forEach((l, i) => {
+    if (priceIdx >= 0) return;
+    const n = l.text.normalize('NFKC');
+    if (prefer.some(w => n.includes(w))) {
+      const v = priceFromText(n.replace(/^[^0-9¥￥]*/, ''));
+      if (v !== null) { priceIdx = i; price = v; }
+    }
+  });
   // ¥ 付きの行を優先
   ls.forEach((l, i) => {
     if (priceIdx >= 0) return;
@@ -96,10 +107,11 @@ export function parseLines(lines) {
     });
     if (best >= 0) { priceIdx = best; price = priceFromText(ls[best].text); }
   }
-  const titleLines = ls.filter((l, i) => i !== priceIdx && (priceIdx < 0 || l.y < ls[priceIdx].y) && !isNoiseLine(l.text));
+  const noise = t => isNoiseLine(t) || skip.some(w => t.normalize('NFKC').replace(/\s+/g, '').startsWith(w));
+  const titleLines = ls.filter((l, i) => i !== priceIdx && (priceIdx < 0 || l.y < ls[priceIdx].y) && !noise(l.text));
   // 価格行より上に無い場合は、価格行以外の最初の行
   let nameParts = titleLines.map(l => l.text);
-  if (!nameParts.length) nameParts = ls.filter((l, i) => i !== priceIdx && !isNoiseLine(l.text)).slice(0, 2).map(l => l.text);
+  if (!nameParts.length) nameParts = ls.filter((l, i) => i !== priceIdx && !noise(l.text)).slice(0, 2).map(l => l.text);
   const name = tidyText(nameParts.join(' '));
   return { name, price, priceLine: priceIdx >= 0 ? ls[priceIdx] : null };
 }

@@ -1,4 +1,7 @@
-// 録画動画 → 商品候補（確認画面へ渡す下書き）
+// 写真（スクリーンショット）・録画動画 → 商品候補（確認画面へ渡す下書き）
+import { grabPhoto, photoSize } from './vision.js';
+import { itemKey } from './parse.js';
+import { textHasSold } from './platforms.js';
 import { openVideo, grabFrame, calibrate, detectRows, dHash, hamming, frameSig, sigDiff, sharpness, detectSold, cropToBlob, scrollProfile, estimateShift, fineGrid } from './vision.js';
 import { readItem } from './ocr.js';
 
@@ -8,24 +11,64 @@ const FINE_T = 3;    // 文字部分の細かい格子の平均差（0〜255）�
 
 function uid() { return Date.now().toString(36) + Math.random().toString(36).slice(2, 8); }
 
-export async function importVideo(file, opts) {
-  const { interval = 0.4, onProgress = () => {}, isCancelled = () => false } = opts || {};
+// 録画動画の読み取り元
+async function videoSource(file, interval) {
   const vid = await openVideo(file);
+  const dur = vid.duration;
+  if (!Number.isFinite(dur) || dur <= 0) { vid.close(); throw new Error('動画の長さを取得できませんでした。'); }
   // 縦長（スマホ・タブレット縦）は幅1000、横長（タブレット横）は幅1400まで縮小して解析
-  const maxWidth = (opts && opts.maxWidth) || (vid.video.videoWidth > vid.video.videoHeight ? 1400 : 1000);
-  const canvas = document.createElement('canvas');
-  try {
-    const dur = vid.duration;
-    if (!Number.isFinite(dur) || dur <= 0) throw new Error('動画の長さを取得できませんでした。');
+  const maxWidth = vid.video.videoWidth > vid.video.videoHeight ? 1400 : 1000;
+  const times = [];
+  for (let t = 0; t < dur; t += interval) times.push(t);
+  const calN = Math.max(3, Math.min(12, Math.floor(dur / 0.5)));
+  const calTimes = Array.from({ length: calN }, (_, i) => (dur * (i + 0.5)) / calN);
+  return {
+    kind: 'video', maxWidth, count: times.length, unit: 'フレーム', staticSkip: true,
+    info: { video: { w: vid.video.videoWidth, h: vid.video.videoHeight }, duration: dur, interval },
+    grab: (i, canvas) => grabFrame(vid, times[i], canvas, maxWidth),
+    label: i => times[i].toFixed(1) + '秒',
+    calibration: canvas => (async () => { const a = []; for (const t of calTimes) a.push(await grabFrame(vid, t, canvas, maxWidth)); return a; })(),
+    close: () => vid.close(),
+  };
+}
 
-    // 1) レイアウト推定：動画全体から均等に最大12枚
+// 写真（スクリーンショット複数枚）の読み取り元。撮った順（更新日時→名前）に並べる
+async function photoSource(files) {
+  const list = [...files].sort((a, b) => (a.lastModified - b.lastModified) || String(a.name).localeCompare(String(b.name), 'ja', { numeric: true }));
+  if (!list.length) throw new Error('写真が選ばれていません。');
+  const first = await photoSize(list[0]);
+  const maxWidth = first.w > first.h ? 1400 : 1000;
+  const targetW = Math.min(maxWidth, first.w); // 全部の写真をこの幅に揃える
+  return {
+    kind: 'photo', maxWidth: targetW, count: list.length, unit: '枚', staticSkip: false,
+    info: { photos: list.length, photo: first },
+    grab: (i, canvas) => grabPhoto(list[i], canvas, targetW),
+    label: i => `${i + 1}枚目`,
+    calibration: canvas => (async () => { const a = []; const step = Math.max(1, Math.ceil(list.length / 12)); for (let i = 0; i < list.length; i += step) a.push(await grabPhoto(list[i], canvas, targetW)); return a; })(),
+    close: () => {},
+  };
+}
+
+export async function importVideo(file, opts) {
+  const src = await videoSource(file, (opts && opts.interval) || 0.4);
+  try { return await importFrom(src, opts); } finally { src.close(); }
+}
+
+export async function importPhotos(files, opts) {
+  const src = await photoSource(files);
+  try { return await importFrom(src, opts); } finally { src.close(); }
+}
+
+async function importFrom(src, opts) {
+  const { onProgress = () => {}, isCancelled = () => false, rules = { soldMark: 'triangle', soldWords: [] } } = opts || {};
+  const maxWidth = src.maxWidth;
+  const useTriangle = rules.soldMark === 'triangle' || rules.soldMark === 'both';
+  const useText = rules.soldMark === 'text' || rules.soldMark === 'both';
+  const canvas = document.createElement('canvas');
+  {
+    // 1) レイアウト推定
     onProgress({ phase: 'レイアウトを推定中', ratio: 0 });
-    const calN = Math.max(3, Math.min(12, Math.floor(dur / 0.5)));
-    const calImgs = [];
-    for (let i = 0; i < calN; i++) {
-      const t = (dur * (i + 0.5)) / calN;
-      calImgs.push(await grabFrame(vid, t, canvas, maxWidth));
-    }
+    const calImgs = await src.calibration(canvas);
     const L = calibrate(calImgs);
     calImgs.length = 0;
 
@@ -34,16 +77,14 @@ export async function importVideo(file, opts) {
     const dupes = [];     // 重複として除いた出現（黙って消さないため記録）
     let frames = 0, skippedStatic = 0, skippedOther = 0, prevSig = null, prevProf = null, prevRows = null, overlapHits = 0;
     let debug = null;
-    const times = [];
-    for (let t = 0; t < dur; t += interval) times.push(t);
-    for (let fi = 0; fi < times.length; fi++) {
+    for (let fi = 0; fi < src.count; fi++) {
       if (isCancelled()) throw new Error('キャンセルしました');
-      const t = times[fi];
-      onProgress({ phase: `フレームを解析中（${fi + 1}/${times.length}）`, ratio: 0.05 + 0.45 * (fi / times.length) });
-      const img = await grabFrame(vid, t, canvas, maxWidth);
+      const t = fi;
+      onProgress({ phase: `${src.kind === 'photo' ? '写真' : 'フレーム'}を解析中（${fi + 1}/${src.count}）`, ratio: 0.05 + 0.45 * (fi / src.count) });
+      const img = await src.grab(fi, canvas);
       frames++;
       const sig = frameSig(img);
-      if (prevSig && sigDiff(sig, prevSig) < 0.8) { skippedStatic++; continue; }
+      if (src.staticSkip && prevSig && sigDiff(sig, prevSig) < 0.8) { skippedStatic++; continue; }
       prevSig = sig;
       const det = detectRows(img, L);
       // 背景色がメルカリの一覧と大きく違うフレーム（録画の最初と最後に写るコントロールセンター等）は読み飛ばす
@@ -59,7 +100,7 @@ export async function importVideo(file, opts) {
         const th = dHash(img, r.thumb, 9, 8);
         const tx = dHash(img, { x: r.text.x, y: r.thumb.y, w: r.text.w, h: r.thumb.h }, 17, 8);
         const sharp = sharpness(img, r.text);
-        const sold = detectSold(img, r.thumb);
+        const sold = useTriangle ? detectSold(img, r.thumb) : { sold: false, score: 0 };
         const fine = fineGrid(img, { x: r.text.x, y: r.thumb.y, w: r.text.w, h: r.thumb.h }, 48, 12);
         let match = null, bestD = 1e9;
         // (1) 直前のフレームとの重なり：スクロール量から同じ位置にあった行を同じ商品とみなす
@@ -114,7 +155,7 @@ export async function importVideo(file, opts) {
     // 検出の様子（最も多く検出したフレームに枠を描いた画像）
     let debugBlob = null;
     if (debug) {
-      await grabFrame(vid, debug.t, canvas, maxWidth);
+      await src.grab(debug.t, canvas);
       const ctx = canvas.getContext('2d');
       ctx.lineWidth = 3;
       for (const r of debug.rows) {
@@ -135,7 +176,7 @@ export async function importVideo(file, opts) {
       const tb = { x: u.textBox.x * u.scale, w: u.textBox.w * u.scale };
       let res;
       try {
-        res = await readItem(u.blob, tb, m => onProgress({ phase: `文字認識の準備: ${m.status}`, ratio: 0.5 }));
+        res = await readItem(u.blob, tb, m => onProgress({ phase: `文字認識の準備: ${m.status}`, ratio: 0.5 }), rules);
       } catch (e) {
         throw new Error(`文字認識でエラーが発生しました（${i + 1}件目）: ${e && e.stack ? e.stack : e}`);
       }
@@ -145,7 +186,7 @@ export async function importVideo(file, opts) {
         price: res.price,
         priceConf: res.priceConf,
         priceMismatch: res.priceMismatch,
-        sold: u.soldVotes / u.seen >= 0.5,
+        sold: (useTriangle && u.soldVotes / u.seen >= 0.5) || (useText && textHasSold(res.raw, rules)),
         soldVotes: u.soldVotes, seen: u.seen,
         blob: u.blob,
         thumbHash: u.thumbHash,
@@ -155,21 +196,31 @@ export async function importVideo(file, opts) {
         textBox: tb,
       });
     }
+    // 4) 商品名＋価格が同じで、商品画像もほぼ同じ物は同じ商品（写真の重なりの取りこぼし対策）。黙って消さず重複に回す
+    const kept = [];
+    for (const it of items) {
+      const k = itemKey(it.name, it.price);
+      const twin = it.price !== null && it.name && kept.find(o => itemKey(o.name, o.price) === k && hamming(o.thumbHash, it.thumbHash) <= 10);
+      if (twin) {
+        twin.seen += it.seen;
+        const u = uniq.find(x => x.id === it.id);
+        dupes.push({ id: it.id, of: twin.id, dist: hamming(twin.thumbHash, it.thumbHash), t: u ? u.t : 0, top: 0, blob: it.blob, row: { w: it.blob ? maxWidth : DUPE_W }, textBox: it.textBox, sold: it.sold, thumbHash: it.thumbHash, textHash: it.textHash, sameText: true });
+      } else kept.push(it);
+    }
+    for (const d of dupes) d.where = src.label(d.t);
     onProgress({ phase: '完了', ratio: 1 });
     return {
-      items, dupes, debugBlob,
-      stats: { maxWidth, video: { w: vid.video.videoWidth, h: vid.video.videoHeight }, frames, skippedStatic, skippedOther, overlapHits, duration: dur, layout: L, interval },
+      items: kept, dupes, debugBlob,
+      stats: { source: src.kind, unit: src.unit, maxWidth, ...src.info, frames, skippedStatic, skippedOther, overlapHits, layout: L },
     };
-  } finally {
-    vid.close();
   }
 }
 
 // 重複として除いた出現を、別の商品として戻す（その場で文字認識する）
-export async function restoreDupe(d) {
-  const scale = Math.min(1, DUPE_W / d.row.w);
+export async function restoreDupe(d, rules) {
+  const scale = d.sameText ? 1 : Math.min(1, DUPE_W / d.row.w);
   const tb = { x: d.textBox.x * scale, w: d.textBox.w * scale };
-  const res = await readItem(d.blob, tb);
+  const res = await readItem(d.blob, tb, null, rules);
   return {
     id: d.id, name: res.name, price: res.price, priceConf: res.priceConf, priceMismatch: res.priceMismatch, sold: d.sold,
     soldVotes: d.sold ? 1 : 0, seen: 1, blob: d.blob, thumbHash: d.thumbHash, textHash: d.textHash, raw: res.raw, textBox: tb,

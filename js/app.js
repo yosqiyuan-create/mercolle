@@ -1,6 +1,7 @@
 // メルコレ 画面の制御
 import * as db from './db.js';
-import { importVideo, restoreDupe } from './importer.js';
+import { importVideo, importPhotos, restoreDupe } from './importer.js';
+import * as PF from './platforms.js';
 import { itemKey, yen } from './parse.js';
 import * as store from './store.js';
 import * as shots from './shotlist.js';
@@ -54,6 +55,7 @@ function toast(msg, ms = 2500) {
 
 function esc(s) { return String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
 function fmtDate(iso) { if (!iso) return '—'; const d = new Date(iso); return `${d.getFullYear()}/${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`; }
+const pfTag = x => '<span class="tag pf">' + esc(PF.platformLabel(PF.platformOf(x))) + '</span> ';
 function fmtDay(iso) { if (!iso) return '—'; const d = new Date(iso); return `${d.getMonth() + 1}/${d.getDate()}`; }
 
 // ---------- バージョン表示と更新ボタン ----------
@@ -174,9 +176,9 @@ let installEvt = null;
 window.addEventListener('beforeinstallprompt', e => {
   e.preventDefault();
   installEvt = e;
-  $('installCard').hidden = false;
+  $('installBtn').hidden = false;
 });
-window.addEventListener('appinstalled', () => { $('installCard').hidden = true; installEvt = null; toast('ホーム画面に追加しました'); });
+window.addEventListener('appinstalled', () => { $('installBtn').hidden = true; installEvt = null; toast('ホーム画面に追加しました'); });
 
 // ---------- タブ ----------
 
@@ -199,24 +201,61 @@ $('interval').value = LS.get('interval', '0.4');
 $('keyword').addEventListener('input', () => LS.set('keyword', $('keyword').value));
 $('interval').addEventListener('change', () => LS.set('interval', $('interval').value));
 
-// メルカリを開く（漆原さん本人が検索・スクロールする。アプリから取りに行く事はしない）
-function mercariURL() {
-  const kw = $('keyword').value.trim();
-  return kw ? 'https://jp.mercari.com/search?keyword=' + encodeURIComponent(kw) : 'https://jp.mercari.com/';
-}
-$('openMercari').addEventListener('click', () => { $('openMercari').href = mercariURL(); });
+// ---------- プラットフォーム ----------
+// ボタンは各サービスの検索画面を開くだけ（本人が見る）。アプリから取りに行く事はしない
 
+let currentPf = LS.get('platform', 'mercari');
+if (!PF.allPlatforms().some(p => p.id === currentPf)) currentPf = 'mercari';
+
+function renderPlatforms() {
+  const all = PF.allPlatforms();
+  $('pfButtons').innerHTML = all.map(p => `<a class="btn" data-pf="${p.id}" href="#" target="_blank" rel="noopener">${esc(p.short)}</a>`).join('');
+  $('pfChips').innerHTML = all.map(p => `<button class="chip${p.id === currentPf ? ' on' : ''}" role="radio" aria-checked="${p.id === currentPf}" data-pf="${p.id}">${esc(p.short)}</button>`).join('');
+  updatePfLinks();
+}
+function updatePfLinks() {
+  const kw = $('keyword').value.trim();
+  $('pfButtons').querySelectorAll('a[data-pf]').forEach(a => {
+    const p = PF.platformById(a.dataset.pf);
+    const url = PF.searchURL(p, kw);
+    a.href = url || '#';
+    a.toggleAttribute('target', !!url);
+  });
+}
+function selectPf(id) {
+  currentPf = id;
+  LS.set('platform', id);
+  $('pfChips').querySelectorAll('.chip').forEach(c => { const on = c.dataset.pf === id; c.classList.toggle('on', on); c.setAttribute('aria-checked', on); });
+}
+$('keyword').addEventListener('input', updatePfLinks);
+$('pfButtons').addEventListener('click', ev => {
+  const a = ev.target.closest('a[data-pf]');
+  if (!a) return;
+  const p = PF.platformById(a.dataset.pf);
+  if (!p.url) { ev.preventDefault(); switchTab('settings'); $('otherName').focus(); toast('「その他」の名前と検索URLを登録してください'); return; }
+  updatePfLinks();
+  selectPf(p.id); // 開いたサービスを、そのまま取り込み先にする
+});
+$('pfChips').addEventListener('click', ev => { const c = ev.target.closest('.chip'); if (c) selectPf(c.dataset.pf); });
+
+$('pickPhotos').onclick = () => $('photoInput').click();
+$('photoInput').onchange = async () => {
+  const fs = [...$('photoInput').files];
+  $('photoInput').value = '';
+  if (fs.length) await runImport({ kind: 'photo', files: fs });
+};
 $('pickVideo').onclick = () => $('videoInput').click();
 $('videoInput').onchange = async () => {
   const f = $('videoInput').files[0];
   $('videoInput').value = '';
-  if (f) await runImport(f);
+  if (f) await runImport({ kind: 'video', files: [f] });
 };
 
 let cancelled = false;
 $('cancelBtn').onclick = () => { cancelled = true; $('busyPhase').textContent = 'キャンセル中…'; };
 
-async function runImport(file) {
+async function runImport(input) {
+  const pf = PF.platformById(currentPf);
   cancelled = false;
   $('busy').hidden = false;
   $('busyBar').style.width = '0%';
@@ -224,18 +263,22 @@ async function runImport(file) {
   try { if (navigator.wakeLock) wake = await navigator.wakeLock.request('screen'); } catch (_) {}
   try {
     const interval = Math.min(2, Math.max(0.15, parseFloat($('interval').value) || 0.4));
-    const res = await importVideo(file, {
+    const common = {
       interval,
+      rules: pf.rules,
       isCancelled: () => cancelled,
       onProgress: p => {
         $('busyPhase').textContent = p.phase;
         if (typeof p.ratio === 'number') $('busyBar').style.width = Math.round(p.ratio * 100) + '%';
       },
-    });
+    };
+    const res = input.kind === 'photo' ? await importPhotos(input.files, common) : await importVideo(input.files[0], common);
     draft = {
       createdAt: new Date().toISOString(),
       label: $('keyword').value.trim(),
-      videoName: file.name,
+      videoName: input.kind === 'photo' ? `写真${input.files.length}枚` : input.files[0].name,
+      source: input.kind,
+      platform: pf.id,
       items: res.items,
       dupes: res.dupes,
       debugBlob: res.debugBlob,
@@ -245,7 +288,7 @@ async function runImport(file) {
     await saveDraft();
     $('busy').hidden = true;
     if (!res.items.length) {
-      showError(new Error('商品を1件も検出できませんでした。\n・検索結果が「リスト表示」になっているか\n・録画がメルカリの検索結果を写しているか\nを確認してください。確認画面の「検出の様子を見る」で、どこを商品と判断したか確認できます。\n\n推定したレイアウト: ' + JSON.stringify(res.stats.layout)), '取り込み結果');
+      showError(new Error(`商品を1件も検出できませんでした（${pf.short}）。\n\n推定したレイアウト: ` + JSON.stringify(res.stats.layout)), '取り込み結果');
     }
     openReview();
   } catch (e) {
@@ -260,12 +303,11 @@ async function runImport(file) {
 async function renderCaptures() {
   const caps = await store.captures();
   // まだ取り込みが無い間は「作業の順番」を開いておく
-  if (!caps.length && !renderCaptures.opened) { $('howto').open = true; renderCaptures.opened = true; }
   const el = $('captureList');
   if (!caps.length) { el.innerHTML = '<p class="hint">まだ取り込みはありません。</p>'; return; }
   el.innerHTML = caps.slice(0, 30).map(c => `
     <div class="cap">
-      <b>${esc(fmtDate(c.capturedAt))}</b> ${c.device ? '<span class="tag">' + esc(c.device) + '</span> ' : ''}${c.label ? '「' + esc(c.label) + '」' : ''}<br>
+      <b>${esc(fmtDate(c.capturedAt))}</b> ${pfTag(c)}${c.source === 'photo' ? '<span class="tag">写真</span> ' : ''}${c.device ? '<span class="tag">' + esc(c.device) + '</span> ' : ''}${c.label ? '「' + esc(c.label) + '」' : ''}<br>
       保存 ${c.count}件・重複 ${c.dupCount}件${c.soldNow ? `・<b>前回から売れた ${c.soldNow}件</b>` : ''}${c.disappeared && c.disappeared.length ? `・消えた ${c.disappeared.length}件（取り下げ等の可能性）` : ''}
       ${c.disappeared && c.disappeared.length ? `<details><summary class="hint">消えた商品（目安）</summary>${c.disappeared.map(d => `<div class="hint">・${esc(d.name)} ${yen(d.price)}（前回 ${esc(fmtDay(d.lastSeen))}）</div>`).join('')}</details>` : ''}
     </div>`).join('');
@@ -282,12 +324,12 @@ async function saveDraft() {
 
 async function loadDraft() {
   const d = await db.get('meta', 'draft');
-  $('draftBanner').hidden = !d;
+  $('resumeDraft').hidden = !d;
   return d;
 }
 $('resumeDraft').onclick = async () => {
   const d = await db.get('meta', 'draft');
-  if (!d) { $('draftBanner').hidden = true; return; }
+  if (!d) { $('resumeDraft').hidden = true; return; }
   delete d.k;
   draft = d;
   openReview();
@@ -326,7 +368,7 @@ function renderStats() {
   const n = draft.items.length;
   const dupN = draft.dupes.length;
   const same = draft.items.filter(i => sameMap.has(itemKey(i.name, i.price))).length;
-  $('reviewStats').innerHTML = `新規 <b>${n}</b>件・重複 <b>${dupN}</b>件${same ? `（うち保存済みと同じ品の可能性 ${same}件）` : ''}<br>${draft.label ? '検索ワード「' + esc(draft.label) + '」・' : ''}${s.frames || 0}フレーム解析`;
+  $('reviewStats').innerHTML = `新規 <b>${n}</b>件・重複 <b>${dupN}</b>件${same ? `（うち保存済みと同じ品の可能性 ${same}件）` : ''}<br>${esc(PF.platformLabel(draft.platform))}${draft.label ? '・「' + esc(draft.label) + '」' : ''}・${s.frames || 0}${s.unit || 'フレーム'}`;
   $('dupeSummary').textContent = `重複として除いた分（${dupN}件）`;
   $('reviewSave').textContent = `確認して保存する（${n}件）`;
   $('reviewSave').disabled = n === 0;
@@ -340,14 +382,14 @@ function itemHTML(it) {
   <div class="ritem${sel ? ' sel' : ''}" data-id="${it.id}">
     <div class="rimg" data-act="select"><img loading="lazy" src="${blobURL(it.id, it.blob)}" alt=""></div>
     <div class="rdata" data-act="select">
-      <div class="rname" data-act="name">${it.name ? esc(it.name) : '<span class="hint">（商品名を読み取れませんでした。タップして入力）</span>'}</div>
+      <div class="rname" data-act="name">${it.name ? esc(it.name) : '<span class="hint">商品名？</span>'}</div>
       <div class="rprice${low ? ' lowconf' : ''}" data-act="price">${it.price === null ? '<span class="hint">価格？</span>' : esc(yen(it.price))}</div>
       <div class="rmeta">
         <span class="tag ${it.sold ? 'sold' : 'unsold'}" data-act="sold">${it.sold ? 'SOLD' : '販売中'}</span>
         ${low ? '<span class="tag warn">価格を要確認</span>' : ''}
         ${it.inferred ? '<span class="tag warn">行の間隔から補った行</span>' : ''}
         ${it.restored ? '<span class="tag">重複から戻した</span>' : ''}
-        ${same ? `<span class="tag same">同じ品の可能性（${esc(fmtDay(same.capturedAt))} 保存・${same.sold ? 'SOLD' : '販売中'}）</span>` : ''}
+        ${same ? `<span class="tag same">同じ品の可能性（${esc(PF.platformLabel(PF.platformOf(same)))} ${esc(fmtDay(same.capturedAt))}・${same.sold ? 'SOLD' : '販売中'}）</span>` : ''}
       </div>
       <button class="btn danger rdel" data-act="delete">削除</button>
     </div>
@@ -438,8 +480,8 @@ function renderDupes() {
   $('dupeList').innerHTML = list.length ? list.slice(0, 300).map(d => {
     const of = byId.get(d.of);
     return `<div class="dupe" data-id="${d.id}">
-      <div><div class="hint">除いた画像（${d.t.toFixed(1)}秒・差 ${d.dist}）</div><img loading="lazy" src="${blobURL(d.id, d.blob)}" alt=""></div>
-      <div><div class="hint">同じと判定した商品${of ? '' : '（削除済み）'}</div>${of ? `<img loading="lazy" src="${blobURL(of.id, of.blob)}" alt="">` : ''}
+      <div><div class="hint">${esc(d.where || '')}${d.sameText ? '・商品名と価格も同じ' : ''}</div><img loading="lazy" src="${blobURL(d.id, d.blob)}" alt=""></div>
+      <div><div class="hint">同じと判定${of ? '' : '（削除済み）'}</div>${of ? `<img loading="lazy" src="${blobURL(of.id, of.blob)}" alt="">` : ''}
       <button class="btn small" data-act="restore">別の商品として戻す</button></div>
     </div>`;
   }).join('') + (list.length > 300 ? `<p class="hint">ほか ${list.length - 300}件（ほぼ同一の画像）</p>` : '') : '<p class="hint">ありません。</p>';
@@ -453,7 +495,7 @@ $('dupeList').addEventListener('click', async ev => {
   if (!d) return;
   b.disabled = true; b.textContent = '読み取り中…';
   try {
-    const it = await restoreDupe(d);
+    const it = await restoreDupe(d, PF.platformById(draft.platform).rules);
     draft.dupes = draft.dupes.filter(x => x.id !== d.id);
     draft.items.push(it);
     await saveDraft();
@@ -493,6 +535,8 @@ $('reviewSave').onclick = async () => {
       items: draft.items,
       label: draft.label,
       videoName: draft.videoName,
+      platform: draft.platform || 'mercari',
+      source: draft.source || 'video',
       device: deviceName(),
       dupCount: draft.dupes.length,
     });
@@ -526,7 +570,7 @@ const changeLabel = it => {
 };
 
 async function renderData() {
-  const { groups, total } = await store.search($('q').value);
+  const { groups, total } = await store.search($('q').value, $('pfFilter').value);
   $('totals').innerHTML = `該当 <b>${total.count}</b>件（売れた ${total.soldCount}件）・売れた価格 平均 <b>${yen(total.soldMean)}</b>／中央値 <b>${yen(total.soldMedian)}</b>`;
   $('groups').innerHTML = groups.length ? groups.slice(0, 200).map((g, gi) => `
     <details class="group" data-gi="${gi}">
@@ -546,7 +590,7 @@ async function renderData() {
         <div class="obs" data-id="${it.id}">
           <img alt="" data-img="${it.imageId}">
           <div>
-            <div>${esc(fmtDate(it.capturedAt))} ${it.device ? '<span class="tag">' + esc(it.device) + '</span> ' : ''}${it.label ? '「' + esc(it.label) + '」' : ''}</div>
+            <div>${esc(fmtDate(it.capturedAt))} ${pfTag(it)}${it.device ? '<span class="tag">' + esc(it.device) + '</span> ' : ''}${it.label ? '「' + esc(it.label) + '」' : ''}</div>
             <div><b>${esc(yen(it.price))}</b> ${it.sold ? '<span class="tag sold">SOLD</span>' : '<span class="tag">販売中</span>'} ${changeLabel(it)}</div>
             <button class="btn danger small obsdel">この記録を削除</button>
           </div>
@@ -587,7 +631,7 @@ async function renderStorage() {
     }
     if (navigator.storage && navigator.storage.persisted) {
       const p = await navigator.storage.persisted();
-      s += `<br>${p ? '消されにくい保存（永続化）が有効です' : '永続化は未許可です（ホーム画面から開くと許可されやすくなります）'}`;
+      s += `<br>永続化：${p ? '有効' : '未許可'}`;
     }
   } catch (_) {}
   $('storageInfo').innerHTML = s;
@@ -632,6 +676,15 @@ $('wipeYes').onclick = async () => {
   renderStorage();
 };
 
+$('pfFilter').innerHTML = '<option value="">すべてのプラットフォーム</option>' + PF.allPlatforms().map(p => `<option value="${p.id}">${esc(p.short)}</option>`).join('');
+$('pfFilter').onchange = renderData;
+const oth = PF.getOther();
+$('otherName').value = oth.name; $('otherUrl').value = oth.url;
+const saveOther = () => { PF.setOther({ name: $('otherName').value, url: $('otherUrl').value }); renderPlatforms(); };
+$('otherName').addEventListener('change', saveOther);
+$('otherUrl').addEventListener('change', saveOther);
+renderPlatforms();
+
 $('deviceName').value = LS.get('deviceName', '');
 $('deviceName').placeholder = autoDeviceName();
 $('deviceName').addEventListener('change', () => { LS.set('deviceName', $('deviceName').value.trim()); renderStorage(); });
@@ -641,7 +694,7 @@ $('installBtn').onclick = async () => {
   installEvt.prompt();
   try { await installEvt.userChoice; } catch (_) {}
   installEvt = null;
-  $('installCard').hidden = true;
+  $('installBtn').hidden = true;
 };
 
 // ---------- 撮る物リスト ----------
@@ -660,7 +713,7 @@ async function renderShots() {
   $('shotDelete').parentElement.hidden = !l;
   if (!l) {
     $('shotTitle').textContent = '撮る物リスト';
-    $('shotIntro').innerHTML = 'リストがありません。下の「新しいリストを貼り付け」から追加してください。';
+    $('shotIntro').innerHTML = '';
     $('shotProgress').innerHTML = '';
     $('shotSections').innerHTML = '';
     return;
@@ -670,7 +723,7 @@ async function renderShots() {
   const doneN = all.filter(it => shots.isChecked(checks[shots.termKey(it.term)])).length;
   $('shotTitle').textContent = l.title;
   $('shotIntro').innerHTML = (l.intro || []).map(t => `<p>${esc(t)}</p>`).join('');
-  $('shotProgress').innerHTML = `撮影済み <b>${doneN}</b> / ${all.length}件　<span class="hint">検索語をタップするとメルカリの検索結果が開きます（検索ワードも取り込みタブに入ります）</span>`;
+  $('shotProgress').innerHTML = `撮影済み <b>${doneN}</b> / ${all.length}件`;
   // 「撮る時の決まり」は撮る前に目に入るよう、撮る物より先に表示する
   const isRuleSec = s => !s.items.length && /決まり|ルール|撮り方/.test(s.heading);
   const ordered = [...l.sections.filter(isRuleSec), ...l.sections.filter(s => !isRuleSec(s))];
@@ -709,6 +762,8 @@ $('shotSections').addEventListener('click', async ev => {
     // メルカリを開くだけ（本人が見る）。検索ワードを取り込みタブにも入れておき、取り込み時の突き合わせに使う
     $('keyword').value = term;
     LS.set('keyword', term);
+    updatePfLinks();
+    selectPf('mercari');
     return;
   }
   if (act === 'chk') {

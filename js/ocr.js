@@ -65,7 +65,7 @@ function prep(src, box, scale) {
 }
 
 // rowBlob: 行の切り抜き画像、textBox: その中の文字部分（切り抜き画像の座標）
-export async function readItem(rowBlob, textBox, onStatus) {
+export async function readItem(rowBlob, textBox, onStatus, rules) {
   const w = await getWorker(onStatus);
   const src = await blobToCanvas(rowBlob);
   const box = {
@@ -85,7 +85,7 @@ export async function readItem(rowBlob, textBox, onStatus) {
     bbox: l.bbox,
     conf: l.confidence,
   }));
-  const parsed = parseLines(lines);
+  const parsed = parseLines(lines, rules);
   let price = parsed.price;
   let priceConf = parsed.priceLine ? parsed.priceLine.conf : 0;
   let priceMismatch = false;
