@@ -1,4 +1,4 @@
-// v1.7.0 の確認：フリマボタンが1列だけな事、押すと検索が開いて色が付き取り込み先になる事、
+// v1.7.0 の確認：フリマボタンが1列だけな事、押すと選ぶだけ（検索は開かない）で色が付き取り込み先になる事、「開く」で選んだフリマの検索が開く事、
 // 前の版（v1.6.0）で保存した記録が残る事、メルコレドロイドの写真受け渡し（#photoInput に入れて change）が動く事
 // 使い方: node tools/e2e-v17.mjs <v1.6.0 を展開したフォルダ> <写真のフォルダ> <画面写真の保存先>
 import { createRequire } from 'module';
@@ -57,28 +57,41 @@ for (const [label, vp] of [['iPhone', { width: 390, height: 844 }], ['タブレ�
   await p.reload();
   const after = await p.evaluate(async () => ({ items: (await window.__mercolle.db.getAll('items')).length, ls: Object.keys(localStorage).sort().join(',') }));
   console.log(`[${label}] 版`, (await p.textContent('.brand')).replace(/\s+/g, ' ').trim(), '／記録', before.items, '→', after.items, '件／localStorage', before.ls === after.ls ? 'そのまま' : `変化 ${before.ls} → ${after.ls}`);
-  const rows = await p.$$eval('#tab-import a[data-pf]', as => [...new Set(as.map(a => Math.round(a.getBoundingClientRect().top)))].length);
-  console.log(`[${label}] フリマボタン:`, await p.locator('#tab-import a[data-pf]').count(), '個・行数', rows, '・チップ', await p.locator('#pfChips, .chip').count(), '個・選択中', await p.$eval('#pfButtons a.on', a => a.textContent));
+  const rows = await p.$$eval('#pfButtons [data-pf]', as => [...new Set(as.map(a => Math.round(a.getBoundingClientRect().top)))].length);
+  console.log(`[${label}] フリマボタン:`, await p.locator('#pfButtons [data-pf]').count(), '個・行数', rows, '・チップ', await p.locator('#pfChips, .chip').count(), '個・選択中', await p.$eval('#pfButtons .on', a => a.textContent));
   console.log(`[${label}] 取り込み画面:`, (await p.$$eval('#tab-import button:not([hidden]), #tab-import a, #tab-import input:not([type=file]), #tab-import h2, #tab-import p', bs => bs.map(x => x.textContent.trim() || x.placeholder))).join(' / '));
   await p.screenshot({ path: path.join(shots, `import-${vp.width}.png`) });
-  // 3) ラクマを押す → 検索が開き、色が付く
-  const [pop] = await Promise.all([p.waitForEvent('popup'), p.click('#pfButtons a[data-pf="rakuma"]')]);
-  await pop.waitForLoadState('commit').catch(() => {});
-  console.log(`[${label}] ラクマを押した: 開いたURL`, await p.$eval('#pfButtons a[data-pf="rakuma"]', a => a.href), '・選択中', await p.$eval('#pfButtons a.on', a => a.textContent), '・保存', await p.evaluate(() => localStorage.getItem('platform')));
+  // 3) ラクマを押す → 選ぶだけ（検索は開かない）、色が付く。「開く」でラクマの検索が開く
+  let popped = false; const onPop = pp => { popped = true; pp.close().catch(() => {}); };
+  p.on('popup', onPop);
+  await p.click('#pfButtons [data-pf="rakuma"]'); await p.waitForTimeout(800);
+  p.off('popup', onPop);
+  console.log(`[${label}] ラクマを押した: 検索画面`, popped ? '開いた（NG）' : '開かない', '・選択中', await p.$eval('#pfButtons .on', a => a.textContent), '・保存', await p.evaluate(() => localStorage.getItem('platform')));
+  await p.fill('#keyword', 'セイコー 腕時計');
+  await ctx.route(/fril\.jp/, r => r.fulfill({ status: 200, contentType: 'text/html', body: 'ok' }));
+  const [pop] = await Promise.all([p.waitForEvent('popup'), p.click('#openSearch')]);
+  console.log(`[${label}] 「開く」: 開いたURL`, decodeURIComponent(pop.url()));
   await pop.close();
+  await p.fill('#keyword', 'ポケモンカード');
+  // Enter でも開く
+  const [pop2] = await Promise.all([p.waitForEvent('popup'), p.press('#keyword', 'Enter')]);
+  console.log(`[${label}] Enter: 開いたURL`, decodeURIComponent(pop2.url()));
+  await pop2.close();
   // 4) 写真を選んで取り込み → ラクマの記録
   await p.setInputFiles('#photoInput', photos);
   await waitReview(p); await save(p);
   console.log(`[${label}] 写真を選ぶで取り込んだ記録のフリマ:`, await lastCapPf(p));
   // 5) 再読み込みしても選択が残る → メルコレドロイドの受け渡しで取り込み
   await p.reload();
-  console.log(`[${label}] 再読み込み後の選択:`, await p.$eval('#pfButtons a.on', a => a.textContent));
+  console.log(`[${label}] 再読み込み後の選択:`, await p.$eval('#pfButtons .on', a => a.textContent));
   await droidImport(p, photos.length);
   await waitReview(p); await save(p);
   console.log(`[${label}] ドロイド受け渡しで取り込んだ記録のフリマ:`, await lastCapPf(p));
   // 6) その他（未登録）は設定へ
-  await p.click('#pfButtons a[data-pf="other"]');
-  console.log(`[${label}] 未登録のその他:`, await p.$eval('.tabs button.on', b => b.textContent), '・選択中', await p.$eval('#pfButtons a.on', a => a.textContent));
+  await p.click('#pfButtons [data-pf="other"]');
+  await p.click('#openSearch');
+  console.log(`[${label}] 未登録のその他で開く:`, await p.$eval('.tabs button.on', b => b.textContent), '・選択中', await p.$eval('#pfButtons .on', a => a.textContent));
+  await p.click('.tabs button[data-tab="import"]');
   const tot = await p.evaluate(async () => { const it = await window.__mercolle.db.getAll('items'); const c = {}; it.forEach(i => c[i.platform] = (c[i.platform] || 0) + 1); return c; });
   console.log(`[${label}] 最後の記録数（フリマ別）:`, JSON.stringify(tot));
   await ctx.close();

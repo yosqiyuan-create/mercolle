@@ -199,32 +199,30 @@ if (!PF.allPlatforms().some(p => p.id === currentPf)) currentPf = 'mercari';
 function renderPlatforms() {
   const all = PF.allPlatforms();
   $('pfButtons').style.setProperty('--n', all.length);
-  // 1列だけ：押すとそのフリマを選び（色が付く）、同時に検索を開く。取り込み先もこの選択
-  $('pfButtons').innerHTML = all.map(p => `<a class="btn pf${p.id === currentPf ? ' on' : ''}" role="radio" aria-checked="${p.id === currentPf}" data-pf="${p.id}" href="#" target="_blank" rel="noopener">${esc(p.short).replace('ヤフーフリマ', 'ヤフー<wbr>フリマ')}</a>`).join('');
-  updatePfLinks();
+  // 1列だけ：押すと選ぶだけ（色が付く）。検索は「開く」で、取り込み先もこの選択
+  $('pfButtons').innerHTML = all.map(p => `<button class="btn pf${p.id === currentPf ? ' on' : ''}" role="radio" aria-checked="${p.id === currentPf}" data-pf="${p.id}">${esc(p.short).replace('ヤフーフリマ', 'ヤフー<wbr>フリマ')}</button>`).join('');
+  updateOpenLink();
 }
-function updatePfLinks() {
-  const kw = $('keyword').value.trim();
-  $('pfButtons').querySelectorAll('a[data-pf]').forEach(a => {
-    const p = PF.platformById(a.dataset.pf);
-    const url = PF.searchURL(p, kw);
-    a.href = url || '#';
-    a.toggleAttribute('target', !!url);
-  });
+function updateOpenLink() {
+  const url = PF.searchURL(PF.platformById(currentPf), $('keyword').value.trim());
+  const a = $('openSearch');
+  a.href = url || '#';
+  a.toggleAttribute('target', !!url);
 }
 function selectPf(id) {
   currentPf = id;
   LS.set('platform', id);
-  $('pfButtons').querySelectorAll('a[data-pf]').forEach(c => { const on = c.dataset.pf === id; c.classList.toggle('on', on); c.setAttribute('aria-checked', on); });
+  $('pfButtons').querySelectorAll('[data-pf]').forEach(c => { const on = c.dataset.pf === id; c.classList.toggle('on', on); c.setAttribute('aria-checked', on); });
+  updateOpenLink();
 }
-$('keyword').addEventListener('input', updatePfLinks);
-$('pfButtons').addEventListener('click', ev => {
-  const a = ev.target.closest('a[data-pf]');
-  if (!a) return;
-  const p = PF.platformById(a.dataset.pf);
-  if (!p.url) { ev.preventDefault(); switchTab('settings'); $('otherName').focus(); toast('「その他」の名前と検索URLを登録してください'); return; }
-  updatePfLinks();
-  selectPf(a.dataset.pf); // 開いたフリマを、そのまま取り込み先にする
+$('keyword').addEventListener('input', updateOpenLink);
+$('pfButtons').addEventListener('click', ev => { const c = ev.target.closest('[data-pf]'); if (c) selectPf(c.dataset.pf); });
+$('openSearch').addEventListener('click', ev => {
+  updateOpenLink();
+  if (!PF.platformById(currentPf).url) { ev.preventDefault(); switchTab('settings'); $('otherName').focus(); toast('「その他」の名前と検索URLを登録してください'); }
+});
+$('keyword').addEventListener('keydown', ev => {
+  if (ev.key === 'Enter' && !ev.isComposing) { ev.preventDefault(); $('keyword').blur(); $('openSearch').click(); }
 });
 
 $('pickPhotos').onclick = () => $('photoInput').click();

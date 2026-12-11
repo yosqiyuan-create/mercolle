@@ -88,12 +88,12 @@ await p.waitForTimeout(300);
 console.log('手動チェック後:', (await p.textContent('#shotProgress')).split('　')[0]);
 // ２回目の取り込み（同じ動画）で「同じ品の可能性」が出るか
 await p.click('.tabs button[data-tab="import"]');
-await p.click('#pfButtons a[data-pf="yauction"]'); // 2回目はプラットフォームをヤフオクにして取り込む
+await p.click('#pfButtons [data-pf="yauction"]'); // 2回目はプラットフォームをヤフオクにして取り込む
 await p.setInputFiles(inputSel, input);
 await p.waitForSelector('#review:not([hidden])', { timeout: 600000 });
 console.log('2回目:', await p.textContent('#reviewStats'));
 console.log('同じ品の表示数:', await p.locator('.tag.same').count());
-console.log('プラットフォーム別の検索リンク:', JSON.stringify(await p.$$eval('#pfButtons a', as => as.map(a => a.textContent + '=' + a.getAttribute('href')))));
+console.log('プラットフォーム別の検索リンク:', JSON.stringify(await p.$$eval('#openSearch', as => as.map(a => a.textContent + '=' + a.getAttribute('href')))));
 await p.screenshot({ path: path.join(shots, 'review2.png') });
 await p.click('#reviewSave');
 await p.waitForSelector('#review[hidden]', { state: 'attached' });

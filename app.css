@@ -122,9 +122,12 @@ main { max-width: 1100px; margin: 0 auto; padding: 12px 16px; }
 
 /* v1.5.0 取り込み画面 */
 #keyword { display: block; width: 100%; padding: 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); font-size: 17px; }
-/* v1.7.0 フリマボタンは1列だけ（選んでいる物に色） */
+/* v1.7.0 検索ワード＋開く、フリマボタンは1列だけ（選んでいる物に色） */
+.kwrow { display: flex; gap: 8px; align-items: stretch; }
+.kwrow #keyword { flex: 1; min-width: 0; }
+.kwrow .btn { display: flex; align-items: center; padding: 0 18px; font-size: 16px; }
 .pfrow { display: grid; grid-template-columns: repeat(var(--n, 5), minmax(0, 1fr)); gap: 5px; margin-top: 10px; }
-.pfrow .btn { display: flex; align-items: center; justify-content: center; text-align: center; min-height: 48px; padding: 6px 1px; font-size: clamp(12px, 3.4vw, 15px); line-height: 1.25; white-space: normal; word-break: keep-all; color: var(--text); border-width: 1.5px; overflow-wrap: anywhere; }
+.pfrow .btn { font-family: inherit; display: flex; align-items: center; justify-content: center; text-align: center; min-height: 48px; padding: 6px 1px; font-size: clamp(12px, 3.4vw, 15px); line-height: 1.25; white-space: normal; word-break: keep-all; color: var(--text); border-width: 1.5px; overflow-wrap: anywhere; }
 .pfrow .btn.on { border-color: var(--accent); background: var(--accent); color: var(--accent-text); font-weight: 700; }
 .btn.big { padding: 16px 14px; font-size: 18px; }
 .warnbtn { background: var(--warn-bg); border-color: var(--sel-line); margin: 0 0 12px; }
