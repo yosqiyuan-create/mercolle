@@ -293,12 +293,38 @@ async function renderCaptures() {
   const el = $('captureList');
   if (!caps.length) { el.innerHTML = '<p class="hint">まだ取り込みはありません。</p>'; return; }
   el.innerHTML = caps.slice(0, 30).map(c => `
-    <div class="cap">
+    <div class="cap" data-cap="${esc(c.id)}">
+      <button class="btn small capdel" data-discard="${esc(c.id)}">破棄</button>
       <b>${esc(fmtDate(c.capturedAt))}</b> ${pfTag(c)}${c.source === 'photo' ? '<span class="tag">写真</span> ' : ''}${c.device ? '<span class="tag">' + esc(c.device) + '</span> ' : ''}${c.label ? '「' + esc(c.label) + '」' : ''}<br>
       保存 ${c.count}件・重複 ${c.dupCount}件${c.soldNow ? `・<b>前回から売れた ${c.soldNow}件</b>` : ''}${c.disappeared && c.disappeared.length ? `・消えた ${c.disappeared.length}件（取り下げ等の可能性）` : ''}
       ${c.disappeared && c.disappeared.length ? `<details><summary class="hint">消えた商品（目安）</summary>${c.disappeared.map(d => `<div class="hint">・${esc(d.name)} ${yen(d.price)}（前回 ${esc(fmtDay(d.lastSeen))}）</div>`).join('')}</details>` : ''}
     </div>`).join('');
 }
+
+// ---------- 取り込みの破棄（その回を丸ごと） ----------
+
+let discardId = null;
+$('captureList').addEventListener('click', async ev => {
+  const b = ev.target.closest('[data-discard]');
+  if (!b) return;
+  const c = (await store.captures()).find(x => x.id === b.dataset.discard);
+  if (!c) { renderCaptures(); return; }
+  discardId = c.id;
+  $('discardWhat').textContent = `${fmtDate(c.capturedAt)} ${PF.platformLabel(c.platform)}${c.label ? '「' + c.label + '」' : ''} 保存 ${c.count}件`;
+  $('discardModal').hidden = false;
+});
+$('discardCancel').onclick = () => { discardId = null; $('discardModal').hidden = true; };
+$('discardOk').onclick = async () => {
+  const id = discardId;
+  discardId = null;
+  $('discardModal').hidden = true;
+  if (!id) return;
+  try {
+    const r = await store.discardCapture(id);
+    toast(`取り込みを破棄しました（${r.items}件）`);
+  } catch (e) { showError(e, '破棄のエラー'); }
+  renderCaptures();
+};
 
 // ---------- 下書き（確認待ち）の保存 ----------
 

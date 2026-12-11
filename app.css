@@ -141,3 +141,7 @@ main { max-width: 1100px; margin: 0 auto; padding: 12px 16px; }
 .cgroup > summary { padding: 12px 14px; line-height: 1.6; }
 .cgroup .clist { padding: 0 10px 4px; }
 .cgroup .ritem { margin-bottom: 10px; }
+
+/* v1.8.0 取り込み履歴の破棄 */
+.list .cap .capdel { float: right; margin: 0 0 4px 8px; color: var(--danger); border-color: var(--danger); background: var(--card); }
+#discardWhat { margin: 8px 0 4px; font-size: 15px; }

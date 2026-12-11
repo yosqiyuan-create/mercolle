@@ -99,6 +99,34 @@ export async function deleteItem(id) {
   await db.writeMany([{ store: 'items', delete: id }, { store: 'images', delete: it.imageId }]);
 }
 
+// 1回分の取り込みを丸ごと破棄する：その回の記録・画像・取り込み履歴を消し、
+// その回の保存で前の回の記録に付けた「消えた」印（gone）を元に戻す。他の回の記録はそのまま。
+// 破棄した回は meta 'discarded' に控え、別の端末の書き出しを読み込んでも戻ってこないようにする。
+export async function discardCapture(captureId) {
+  const cap = await db.get('captures', captureId);
+  const items = (await db.getAll('items')).filter(it => it.captureId === captureId);
+  const ops = [];
+  for (const it of items) {
+    ops.push({ store: 'items', delete: it.id });
+    if (it.imageId) ops.push({ store: 'images', delete: it.imageId });
+  }
+  if (cap) {
+    for (const d of cap.disappeared || []) {
+      const it = await db.get('items', d.itemId);
+      if (it && it.captureId !== captureId && it.gone && it.gone.to === cap.capturedAt) {
+        const { gone, ...rest } = it;
+        ops.push({ store: 'items', value: rest });
+      }
+    }
+  }
+  ops.push({ store: 'captures', delete: captureId });
+  const tomb = (await db.get('meta', 'discarded')) || { k: 'discarded', ids: [] };
+  if (!tomb.ids.includes(captureId)) tomb.ids.push(captureId);
+  ops.push({ store: 'meta', value: tomb });
+  await db.writeMany(ops);
+  return { items: items.length };
+}
+
 export async function updateItem(id, patch) {
   const it = await db.get('items', id);
   if (!it) return;
@@ -199,9 +227,11 @@ export async function importJSON(text) {
   try { data = JSON.parse(text); } catch (e) { throw new Error('JSON として読めませんでした: ' + e.message); }
   if (!data || data.app !== 'mercolle' || !Array.isArray(data.items)) throw new Error('メルコレの書き出しファイルではありません（app: "mercolle" と items が必要です）。');
   const ops = [];
-  for (const c of data.captures || []) ops.push({ store: 'captures', value: c });
+  // この端末で破棄した取り込みは、読み込んでも戻さない
+  const discarded = new Set(((await db.get('meta', 'discarded')) || { ids: [] }).ids);
+  for (const c of data.captures || []) { if (!discarded.has(c.id)) ops.push({ store: 'captures', value: c }); }
   for (const it of data.items) {
-    if (!it.id) continue;
+    if (!it.id || discarded.has(it.captureId)) continue;
     ops.push({ store: 'items', value: { ...it, key: itemKey(it.name, it.price) } });
   }
   for (const im of data.images || []) ops.push({ store: 'images', value: { id: im.id, blob: base64ToBlob(im.data, im.type) } });

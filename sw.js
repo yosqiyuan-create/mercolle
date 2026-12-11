@@ -1,6 +1,6 @@
 // メルコレ Service Worker（オフライン動作と、新しい版の検出）
 // バージョンを上げる時は、この VERSION と version.js の両方を同じ値にする（tools/check.mjs で確認できます）。
-const VERSION = '1.7.0';
+const VERSION = '1.8.0';
 const CACHE = 'mercolle-' + VERSION;
 
 const ASSETS = [
