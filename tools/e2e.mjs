@@ -88,7 +88,7 @@ await p.waitForTimeout(300);
 console.log('手動チェック後:', (await p.textContent('#shotProgress')).split('　')[0]);
 // ２回目の取り込み（同じ動画）で「同じ品の可能性」が出るか
 await p.click('.tabs button[data-tab="import"]');
-await p.click('#pfChips .chip[data-pf="yauction"]'); // 2回目はプラットフォームをヤフオクにして取り込む
+await p.click('#pfButtons a[data-pf="yauction"]'); // 2回目はプラットフォームをヤフオクにして取り込む
 await p.setInputFiles(inputSel, input);
 await p.waitForSelector('#review:not([hidden])', { timeout: 600000 });
 console.log('2回目:', await p.textContent('#reviewStats'));

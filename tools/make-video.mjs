@@ -1,7 +1,7 @@
 // テスト用の疑似録画（メルカリ風のリスト表示をスクロール）を作る。実際のメルカリにはアクセスしない。
 import { createRequire } from 'module';
 const { chromium } = createRequire(import.meta.url)('playwright');
-import fs from 'fs'; import path from 'path'; import { execSync } from 'child_process';
+import fs from 'fs'; import os from 'os'; import path from 'path'; import { execSync } from 'child_process';
 const out = process.argv[2] || 'test.mp4';
 // 端末の種類: phone（390x844）/ tablet（800x1280 縦）/ tablet-land（1280x800 横）
 const kind = process.argv[3] || 'phone';
@@ -13,7 +13,7 @@ const b = await chromium.launch();
 const p = await b.newPage({ viewport:{width:VP.width,height:VP.height}, deviceScaleFactor:2 });
 await p.addInitScript(([it, th])=>{window.ITEMS=it; window.THUMB=th}, [items, VP.thumb]);
 await p.goto('file://'+path.resolve('tools/mock-list.html'));
-const dir = fs.mkdtempSync('/tmp/claude-0/-home-user/f2ee9fcc-c6b1-52a9-a14d-02516ccf8ddd/scratchpad/frames-');
+const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'frames-'));
 let f=0;
 const max = await p.evaluate(()=>document.body.scrollHeight-innerHeight);
 // 録画の最初と最後に写るコントロールセンター（暗い背景に四角いボタン）の模型

@@ -122,11 +122,10 @@ main { max-width: 1100px; margin: 0 auto; padding: 12px 16px; }
 
 /* v1.5.0 取り込み画面 */
 #keyword { display: block; width: 100%; padding: 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); font-size: 17px; }
-.pfgrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(96px, 1fr)); gap: 8px; margin-top: 10px; }
-.pfgrid .btn { padding: 12px 6px; font-size: 15px; color: var(--text); }
-.chips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 4px; }
-.chip { border: 1.5px solid var(--line); background: var(--card); border-radius: 18px; padding: 7px 12px; font-size: 14px; font-weight: 600; }
-.chip.on { border-color: var(--accent); background: var(--accent); color: var(--accent-text); }
+/* v1.7.0 フリマボタンは1列だけ（選んでいる物に色） */
+.pfrow { display: grid; grid-template-columns: repeat(var(--n, 5), minmax(0, 1fr)); gap: 5px; margin-top: 10px; }
+.pfrow .btn { display: flex; align-items: center; justify-content: center; text-align: center; min-height: 48px; padding: 6px 1px; font-size: clamp(12px, 3.4vw, 15px); line-height: 1.25; white-space: normal; word-break: keep-all; color: var(--text); border-width: 1.5px; overflow-wrap: anywhere; }
+.pfrow .btn.on { border-color: var(--accent); background: var(--accent); color: var(--accent-text); font-weight: 700; }
 .btn.big { padding: 16px 14px; font-size: 18px; }
 .warnbtn { background: var(--warn-bg); border-color: var(--sel-line); margin: 0 0 12px; }
 .listtext { font-size: 14px; color: var(--muted); line-height: 1.5; }

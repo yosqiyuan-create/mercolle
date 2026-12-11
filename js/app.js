@@ -198,8 +198,9 @@ if (!PF.allPlatforms().some(p => p.id === currentPf)) currentPf = 'mercari';
 
 function renderPlatforms() {
   const all = PF.allPlatforms();
-  $('pfButtons').innerHTML = all.map(p => `<a class="btn" data-pf="${p.id}" href="#" target="_blank" rel="noopener">${esc(p.short)}</a>`).join('');
-  $('pfChips').innerHTML = all.map(p => `<button class="chip${p.id === currentPf ? ' on' : ''}" role="radio" aria-checked="${p.id === currentPf}" data-pf="${p.id}">${esc(p.short)}</button>`).join('');
+  $('pfButtons').style.setProperty('--n', all.length);
+  // 1列だけ：押すとそのフリマを選び（色が付く）、同時に検索を開く。取り込み先もこの選択
+  $('pfButtons').innerHTML = all.map(p => `<a class="btn pf${p.id === currentPf ? ' on' : ''}" role="radio" aria-checked="${p.id === currentPf}" data-pf="${p.id}" href="#" target="_blank" rel="noopener">${esc(p.short).replace('ヤフーフリマ', 'ヤフー<wbr>フリマ')}</a>`).join('');
   updatePfLinks();
 }
 function updatePfLinks() {
@@ -214,7 +215,7 @@ function updatePfLinks() {
 function selectPf(id) {
   currentPf = id;
   LS.set('platform', id);
-  $('pfChips').querySelectorAll('.chip').forEach(c => { const on = c.dataset.pf === id; c.classList.toggle('on', on); c.setAttribute('aria-checked', on); });
+  $('pfButtons').querySelectorAll('a[data-pf]').forEach(c => { const on = c.dataset.pf === id; c.classList.toggle('on', on); c.setAttribute('aria-checked', on); });
 }
 $('keyword').addEventListener('input', updatePfLinks);
 $('pfButtons').addEventListener('click', ev => {
@@ -223,9 +224,8 @@ $('pfButtons').addEventListener('click', ev => {
   const p = PF.platformById(a.dataset.pf);
   if (!p.url) { ev.preventDefault(); switchTab('settings'); $('otherName').focus(); toast('「その他」の名前と検索URLを登録してください'); return; }
   updatePfLinks();
-  selectPf(p.id); // 開いたサービスを、そのまま取り込み先にする
+  selectPf(a.dataset.pf); // 開いたフリマを、そのまま取り込み先にする
 });
-$('pfChips').addEventListener('click', ev => { const c = ev.target.closest('.chip'); if (c) selectPf(c.dataset.pf); });
 
 $('pickPhotos').onclick = () => $('photoInput').click();
 $('photoInput').onchange = async () => {

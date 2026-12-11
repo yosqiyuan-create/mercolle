@@ -31,11 +31,10 @@
 
     <div class="card">
       <input id="keyword" type="search" placeholder="検索ワード" autocomplete="off" aria-label="検索ワード">
-      <div id="pfButtons" class="pfgrid"></div>
+      <div id="pfButtons" class="pfrow" role="radiogroup" aria-label="フリマ"></div>
     </div>
 
     <div class="card">
-      <div id="pfChips" class="chips" role="radiogroup" aria-label="取り込むプラットフォーム"></div>
       <input id="photoInput" type="file" accept="image/*" multiple hidden>
       <input id="videoInput" type="file" accept="video/*" hidden>
       <button id="pickPhotos" class="btn primary block big">写真を選ぶ</button>
