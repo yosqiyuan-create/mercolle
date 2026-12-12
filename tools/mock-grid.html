@@ -1,0 +1,38 @@
+<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<!-- テスト用：フリマの検索結果のグリッド表示（2列・3列）の模型。実際のサイトにはアクセスしない -->
+<style>
+body{margin:0;font-family:"IPAPGothic",sans-serif;background:#fff;color:#222}
+.hdr{position:fixed;top:0;left:0;right:0;height:96px;background:#fff;border-bottom:1px solid #ddd;z-index:2}
+.hdr .s{margin:46px 12px 0;height:36px;border-radius:18px;background:#eee;font-size:15px;line-height:36px;padding-left:14px;color:#555}
+.ftr{position:fixed;bottom:0;left:0;right:0;height:64px;background:#fff;border-top:1px solid #ddd;z-index:2}
+.grid{display:grid;gap:14px 8px;padding:104px 10px 80px}
+.card{position:relative}
+.th{position:relative;aspect-ratio:1;border-radius:4px;overflow:hidden}
+.sold{position:absolute;left:0;top:0;width:0;height:0;border-top:48px solid #ff333f;border-right:48px solid transparent}
+.sold i{position:absolute;left:2px;top:-40px;color:#fff;font-size:9px;font-style:normal;font-weight:bold;transform:rotate(-45deg);font-family:sans-serif}
+.pill{position:absolute;left:0;bottom:12px;background:rgba(0,0,0,.62);color:#fff;font-weight:bold;font-size:15px;padding:3px 10px 3px 8px;border-radius:0 14px 14px 0}
+.soldout{position:absolute;inset:auto 0 0 0;background:rgba(0,0,0,.55);color:#fff;font-weight:bold;text-align:center;font-size:14px;padding:4px 0}
+.t{font-size:13px;line-height:18px;height:36px;overflow:hidden;margin-top:6px}
+.p{font-size:16px;font-weight:bold;margin-top:4px}
+.m{font-size:11px;color:#888;margin-top:2px}
+</style></head><body>
+<div class="hdr"><div class="s">ポケモンカード</div></div>
+<div class="grid" id="G"></div>
+<div class="ftr"></div>
+<script>
+const items=window.ITEMS, S=window.STYLE||'mercari', C=window.COLS||3;
+const G=document.getElementById('G'); G.style.gridTemplateColumns=`repeat(${C},1fr)`;
+const yen=v=>v.toLocaleString();
+items.forEach((it,i)=>{
+ const c=document.createElement('div');c.className='card';
+ const th=document.createElement('div');th.className='th';
+ th.style.background=it.white?'#fff':`linear-gradient(${i*37}deg, hsl(${i*47%360},60%,45%), hsl(${(i*47+120)%360},55%,65%))`;
+ if(it.white){th.style.border='1px solid #eee';th.innerHTML='<div style="position:absolute;left:30%;top:22%;width:40%;height:50%;background:hsl('+(i*61%360)+',50%,50%);border-radius:8px"></div>'}
+ let below='';
+ if(S==='mercari'){ if(it.sold) th.insertAdjacentHTML('beforeend','<div class="sold"><i>SOLD</i></div>'); th.insertAdjacentHTML('beforeend',`<div class="pill">¥${yen(it.price)}</div>`); }
+ if(S==='yfleamarket'){ if(it.sold) th.insertAdjacentHTML('beforeend','<div class="soldout">SOLD</div>'); below=`<div class="p">${yen(it.price)}円</div><div class="t">${it.name}</div>`; }
+ if(S==='rakuma'){ if(it.sold) th.insertAdjacentHTML('beforeend','<div class="soldout">SOLD OUT</div>'); below=`<div class="t">${it.name}</div><div class="p">¥${yen(it.price)}</div>`; }
+ if(S==='yauction'){ below=`<div class="t">${it.name}</div><div class="p">${it.sold?'落札':'現在'} ${yen(it.price)}円</div><div class="m">入札 ${i%7} 残り ${i%5+1}日</div>`; }
+ c.appendChild(th); c.insertAdjacentHTML('beforeend',below); G.appendChild(c);
+});
+</script></body></html>

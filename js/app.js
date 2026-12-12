@@ -22,6 +22,36 @@ function errText(e) {
   return parts.join('\n');
 }
 
+// ---------- ログ窓（今していることを1行ずつ） ----------
+const logLines = [];
+function hms(d = new Date()) { return [d.getHours(), d.getMinutes(), d.getSeconds()].map(n => String(n).padStart(2, '0')).join(':'); }
+export function log(msg) {
+  const box = $('logBox');
+  for (const line of String(msg).split('\n')) {
+    const t = `${hms()} ${line}`;
+    logLines.push(t);
+    const div = document.createElement('div');
+    div.textContent = t;
+    box.appendChild(div);
+  }
+  while (logLines.length > 1000) { logLines.shift(); box.firstChild && box.removeChild(box.firstChild); }
+  box.scrollTop = box.scrollHeight;
+}
+// 取り込み中は「取り込み中…」の窓の中にログを移して見えるようにする
+function logToBusy(on) {
+  const box = $('logBox');
+  (on ? $('logBusy') : $('logHome')).appendChild(box);
+  box.scrollTop = box.scrollHeight;
+}
+$('logCopy').onclick = async () => {
+  const t = logLines.join('\n');
+  try { await navigator.clipboard.writeText(t); toast('コピーしました'); }
+  catch (_) {
+    const ta = document.createElement('textarea'); ta.value = t; ta.setAttribute('readonly', ''); ta.style.position = 'fixed'; ta.style.opacity = '0';
+    document.body.appendChild(ta); ta.select(); document.execCommand('copy'); ta.remove(); toast('コピーしました');
+  }
+};
+
 export function showError(e, context) {
   const text = [
     context ? `【${context}】` : '',
@@ -32,6 +62,7 @@ export function showError(e, context) {
     `端末: ${navigator.userAgent}`,
   ].filter(Boolean).join('\n');
   console.error(e);
+  log('エラー:\n' + text);
   $('errorText').value = text;
   $('errorModal').hidden = false;
 }
@@ -244,7 +275,10 @@ $('cancelBtn').onclick = () => { cancelled = true; $('busyPhase').textContent = 
 async function runImport(input) {
   const pf = PF.platformById(currentPf);
   cancelled = false;
+  const n = input.files.length;
+  log(`取り込み開始（${input.kind === 'photo' ? '写真 ' + n + '枚' : '動画 ' + (input.files[0].name || '')}・${pf.short}${$('keyword').value.trim() ? '・「' + $('keyword').value.trim() + '」' : ''}）`);
   $('busy').hidden = false;
+  logToBusy(true);
   $('busyBar').style.width = '0%';
   let wake = null;
   try { if (navigator.wakeLock) wake = await navigator.wakeLock.request('screen'); } catch (_) {}
@@ -254,6 +288,7 @@ async function runImport(input) {
       interval,
       rules: pf.rules,
       isCancelled: () => cancelled,
+      onLog: log,
       onProgress: p => {
         $('busyPhase').textContent = p.phase;
         if (typeof p.ratio === 'number') $('busyBar').style.width = Math.round(p.ratio * 100) + '%';
@@ -274,15 +309,21 @@ async function runImport(input) {
     };
     await saveDraft();
     $('busy').hidden = true;
+    logToBusy(false);
+    log(`確認画面へ（商品 ${res.items.length}件・重複 ${res.dupes.length}件）`);
     if (!res.items.length) {
-      showError(new Error(`商品を1件も検出できませんでした（${pf.short}）。\n\n推定したレイアウト: ` + JSON.stringify(res.stats.layout)), '取り込み結果');
+      const st = res.stats || {};
+      const sizes = (st.sizes || []).map((z, i) => `${i + 1}${st.source === 'photo' ? '枚目' : ''}: ${z.w}×${z.h}${z.error ? '（' + z.error + '）' : ''}`).join('\n');
+      showError(new Error(`商品を1件も検出できませんでした（${pf.short}）。\n\n画像の枚数: ${st.source === 'photo' ? (st.photos || 0) + '枚' : '動画 1本（' + (st.frames || 0) + 'フレーム）'}\n画像のサイズ:\n${sizes}\n\n推定したレイアウト: ` + JSON.stringify(st.layout)), '取り込み結果');
     }
     openReview();
   } catch (e) {
     $('busy').hidden = true;
-    if (cancelled) toast('取り込みをキャンセルしました');
+    logToBusy(false);
+    if (cancelled) { toast('取り込みをキャンセルしました'); log('キャンセルしました'); }
     else showError(e, '取り込み中のエラー');
   } finally {
+    log('終了');
     try { wake && wake.release(); } catch (_) {}
   }
 }

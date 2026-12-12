@@ -44,6 +44,11 @@
       <button id="pickVideo" class="btn block">動画を選ぶ</button>
     </div>
 
+    <div class="card logcard">
+      <div class="loghead"><h2>ログ</h2><button id="logCopy" class="btn small">全コピー</button></div>
+      <div id="logHome"><div id="logBox" class="logbox" role="log" aria-live="polite"></div></div>
+    </div>
+
     <div class="card">
       <h2>取り込み履歴</h2>
       <div id="captureList" class="list"></div>
@@ -88,6 +93,7 @@
     <h2>取り込み中…</h2>
     <p id="busyPhase">準備中</p>
     <div class="bar"><div id="busyBar"></div></div>
+    <div id="logBusy"></div>
     <button id="cancelBtn" class="btn block">キャンセル</button>
   </div>
 </div>

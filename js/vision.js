@@ -118,7 +118,7 @@ function runs(prof, thr, gapFill = 2) {
 // ---------- レイアウトの推定（サムネイル列の位置・行の高さ・行の間隔） ----------
 
 // 複数フレームから、リスト表示のレイアウトを推定する
-export function calibrate(imgs) {
+function calibrateList(imgs) {
   if (!imgs.length) throw new Error('レイアウト推定用のフレームがありません。');
   const w = imgs[0].width, h = imgs[0].height;
   const bg = bgColor(imgs[Math.floor(imgs.length / 2)]);
@@ -180,11 +180,164 @@ export function calibrate(imgs) {
   }
   diffs.sort((a, b) => a - b);
   const P = diffs.length ? diffs[diffs.length >> 1] : Math.round(H * 1.25);
-  return { w, h, bg, x0, x1, H, P, layoutGuessed, samples: allRuns.length };
+  return { mode: 'list', w, h, bg, x0, x1, H, P, layoutGuessed, samples: allRuns.length };
 }
 
-// 1フレームから商品行の位置を検出
+// 行の高さの最頻値（4px 刻みの山）と、その近くの中央値
+function modeHeight(allRuns) {
+  const bins = new Map();
+  for (const r of allRuns) { const b = Math.round(r.h / 4); bins.set(b, (bins.get(b) || 0) + 1); }
+  let bb = 0, bv = -1;
+  for (const [b, v] of bins) {
+    const score = v + 0.5 * ((bins.get(b - 1) || 0) + (bins.get(b + 1) || 0));
+    if (score > bv) { bv = score; bb = b; }
+  }
+  const near = allRuns.filter(r => Math.abs(r.h - bb * 4) <= Math.max(6, bb * 4 * 0.08)).map(r => r.h).sort((a, b) => a - b);
+  return near.length ? near[near.length >> 1] : bb * 4;
+}
+
+// 画面の下に固定で出ている物（タブバー・ナビゲーションバー）の上端。写真が2枚以上ある時だけ分かる
+function staticBottom(imgs) {
+  if (imgs.length < 2) return imgs[0].height;
+  const w = imgs[0].width, h = Math.min(...imgs.map(i => i.height));
+  const sig = imgs.map(img => {
+    const out = new Float32Array(h);
+    for (let y = 0; y < h; y++) { let s = 0; const r = y * w * 4; for (let x = 0; x < w; x += 5) { const i = r + x * 4; s += img.data[i] + img.data[i + 1] * 2 + img.data[i + 2]; } out[y] = s / Math.ceil(w / 5) / 4; }
+    return out;
+  });
+  let y = h - 1;
+  for (; y > h * 0.6; y--) {
+    let mx = 0, mn = 1e9;
+    for (const sg of sig) { mx = Math.max(mx, sg[y]); mn = Math.min(mn, sg[y]); }
+    if (mx - mn > 1.5) break;
+  }
+  return y >= h - 2 ? h : y + 1;
+}
+
+// グリッド表示（2列・3列…）の推定：同じ幅の濃い縦帯（商品画像の列）が並んでいるか
+function calibrateGrid(imgs, bg, masks) {
+  const w = imgs[0].width;
+  const avg = new Float32Array(w);
+  for (let mi = 0; mi < masks.length; mi++) {
+    const mh = imgs[mi].height;
+    const p = colProfile(masks[mi], w, mh, Math.round(mh * 0.15), Math.round(mh * 0.85));
+    for (let x = 0; x < w; x++) avg[x] += p[x] / masks.length;
+  }
+  let peak = 0; for (let x = 0; x < w; x++) peak = Math.max(peak, avg[x]);
+  const thr = Math.max(0.1, peak * 0.35);
+  const bands = [];
+  let st = -1, lastOn = -1;
+  for (let x = 0; x <= w; x++) {
+    if (x < w && avg[x] > thr) { if (st < 0) st = x; lastOn = x; }
+    else if (st >= 0 && (x === w || x - lastOn > Math.max(2, w * 0.004))) { bands.push({ x0: st, x1: lastOn + 1 }); st = -1; }
+  }
+  const wide = bands.filter(b => b.x1 - b.x0 >= w * 0.12);
+  if (wide.length < 2) return null;
+  const ws = wide.map(b => b.x1 - b.x0).sort((a, b) => a - b);
+  const med = ws[ws.length >> 1];
+  const cols = wide.filter(b => Math.abs((b.x1 - b.x0) - med) <= med * 0.15);
+  if (cols.length < 2) return null;
+  const cover = cols.reduce((a, b) => a + b.x1 - b.x0, 0);
+  if (cover < w * 0.6) return null;
+  // 列ごとに商品画像の縦の区間を集め、画像の高さ H と縦の間隔 P を求める
+  const allRuns = [], perCol = [];
+  for (let mi = 0; mi < masks.length; mi++) {
+    for (const c of cols) {
+      const bw = c.x1 - c.x0, ix0 = c.x0 + Math.round(bw * 0.08), ix1 = c.x1 - Math.round(bw * 0.08);
+      const rs = runs(rowProfile(masks[mi], w, imgs[mi].height, ix0, ix1), 0.06).filter(r => r.h > bw * 0.6 && r.h < bw * 1.6 && !r.touchesBottom);
+      perCol.push(rs); allRuns.push(...rs);
+    }
+  }
+  if (!allRuns.length) return null;
+  const H = modeHeight(allRuns);
+  const diffs = [];
+  for (const rs of perCol) {
+    const ok = rs.filter(r => Math.abs(r.h - H) <= H * 0.1).sort((a, b) => a.top - b.top);
+    for (let i = 1; i < ok.length; i++) { const d = ok[i].top - ok[i - 1].top; if (d >= H && d <= H * 2.2) diffs.push(d); }
+  }
+  diffs.sort((a, b) => a - b);
+  const P = diffs.length ? diffs[diffs.length >> 1] : Math.round(H * 1.35);
+  const c0 = cols[0];
+  return {
+    mode: 'grid', cols: cols.map(c => ({ x0: c.x0, x1: c.x1 })), colCount: cols.length,
+    w, h: imgs[0].height, bg, x0: c0.x0, x1: c0.x1, H, P, bottom: staticBottom(imgs), layoutGuessed: false, samples: allRuns.length,
+  };
+}
+
+// 複数フレームからレイアウトを推定する（リスト表示 or グリッド表示）
+export function calibrate(imgs) {
+  if (!imgs.length) throw new Error('レイアウト推定用のフレームがありません。');
+  const bg = bgColor(imgs[Math.floor(imgs.length / 2)]);
+  const masks = imgs.map(img => contentMask(img, bg));
+  const grid = calibrateGrid(imgs, bg, masks);
+  if (grid) return grid;
+  return calibrateList(imgs);
+}
+
+// 1フレームから商品の位置を検出
 export function detectRows(img, L) {
+  return L.mode === 'grid' ? detectGrid(img, L) : detectList(img, L);
+}
+
+// グリッド表示：列ごとに商品画像を探し、画像＋その下の文字（次の商品の手前まで）を1件とする
+function detectGrid(img, L) {
+  const { width: w, height: h } = img;
+  const bg = bgColor(img);
+  const mask = contentMask(img, bg);
+  const limit = Math.min(h, L.bottom || h);
+  const cardH = Math.max(L.H, L.P - Math.max(2, Math.round((L.P - L.H) * 0.08)));
+  const below = cardH - L.H;
+  const rows = [];
+  const colTops = L.cols.map(c => {
+    const bw = c.x1 - c.x0, ix0 = c.x0 + Math.round(bw * 0.08), ix1 = c.x1 - Math.round(bw * 0.08);
+    const rs = runs(rowProfile(mask, w, h, ix0, ix1), 0.06);
+    return rs.filter(r => Math.abs(r.h - L.H) <= L.H * 0.1 && !r.touchesBottom && r.top > 0).map(r => ({ top: r.top, inferred: false }));
+  });
+  // 同じ段の商品は横にそろっている：他の列で見つかった段に、白っぽい画像などで見つからなかった列があれば補う
+  const tol = Math.max(4, L.H * 0.04);
+  colTops.forEach((tops, ci) => {
+    const c = L.cols[ci];
+    for (const other of colTops) {
+      if (other === tops) continue;
+      for (const t of other) {
+        if (t.inferred || tops.some(x => Math.abs(x.top - t.top) <= tol)) continue;
+        // その場所に何か写っている時だけ（最後の段の空き枠は除く）
+        let on = 0, n = 0;
+        for (let y = t.top; y < Math.min(h, t.top + L.H); y += 3) for (let x = c.x0; x < c.x1; x += 3) { on += mask[y * w + x]; n++; }
+        if (n && on / n > 0.03) tops.push({ top: t.top, inferred: true });
+      }
+    }
+  });
+  L.cols.forEach((c, ci) => {
+    const bw = c.x1 - c.x0;
+    const tops = colTops[ci].sort((a, b) => a.top - b.top);
+    const filled = [];
+    for (let i = 0; i < tops.length; i++) {
+      filled.push(tops[i]);
+      if (i + 1 < tops.length) {
+        const d = tops[i + 1].top - tops[i].top, k = Math.round(d / L.P);
+        if (k >= 2 && k <= 6 && Math.abs(d - k * L.P) < L.P * 0.06 * k) for (let j = 1; j < k; j++) filled.push({ top: Math.round(tops[i].top + (d * j) / k), inferred: true });
+      }
+    }
+    for (const t of filled) {
+      if (t.top + cardH > limit) continue; // 下の文字が画面外・固定バーの裏に隠れている物は、次の写真で拾う
+      const card = { x: c.x0, y: t.top, w: bw, h: cardH };
+      rows.push({
+        top: t.top, col: ci, inferred: t.inferred,
+        thumb: { x: c.x0, y: t.top, w: bw, h: L.H },
+        row: card,
+        // 文字：画像の下（無いサービスもある）。価格や SOLD が画像の上に重ねて書かれる物は overlay で読む
+        text: below > L.H * 0.1 ? { x: c.x0, y: t.top + L.H, w: bw, h: below } : null,
+        overlay: { x: c.x0, y: t.top + Math.round(L.H * 0.6), w: bw, h: L.H - Math.round(L.H * 0.6) },
+      });
+    }
+  });
+  rows.sort((a, b) => a.top - b.top || a.col - b.col);
+  return { rows, bg };
+}
+
+// リスト表示：左にサムネイル、右に文字の行
+function detectList(img, L) {
   const { width: w, height: h } = img;
   const bg = bgColor(img);
   const mask = contentMask(img, bg);
@@ -219,7 +372,7 @@ export function detectRows(img, L) {
     }
     const rw = Math.min(w, Math.max(L.x1 + Math.round(w * 0.3), right + Math.round(w * 0.03)));
     rows.push({
-      top: t.top,
+      top: t.top, col: 0,
       inferred: t.inferred,
       thumb: { x: L.x0, y: t.top, w: tw, h: L.H },
       row: { x: 0, y: ry, w: rw, h: rh },
