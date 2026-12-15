@@ -1,9 +1,11 @@
 // 写真（スクリーンショット）・録画動画 → 商品候補（確認画面へ渡す下書き）
 import { grabPhoto, photoSize } from './vision.js';
 import { itemKey } from './parse.js';
+import { readCard } from './ocr.js';
 import { textHasSold } from './platforms.js';
 import { openVideo, grabFrame, calibrate, detectRows, dHash, hamming, frameSig, sigDiff, sharpness, detectSold, cropToBlob, scrollProfile, estimateShift, fineGrid } from './vision.js';
 import { readItem } from './ocr.js';
+import { garbleCheck, plausiblePrice } from './parse.js';
 
 const THUMB_T = 4;   // サムネイル dHash（64bit）の許容差（スクロールを戻した時の照合用）
 const DUPE_W = 640;  // 重複として除いた分の画像の幅（戻す時の文字認識にも使う）
@@ -12,8 +14,9 @@ const FINE_T = 3;    // 文字部分の細かい格子の平均差（0〜255）�
 // 行（商品）の切り抜き画像の中での、文字の範囲・画像に重なった文字の範囲
 function relBoxes(r) {
   const rel = b => b ? { x: b.x - r.row.x, y: b.y - r.row.y, w: b.w, h: b.h } : null;
-  return { text: rel(r.text), overlay: rel(r.overlay) };
+  return { text: rel(r.text), overlay: rel(r.overlay), badge: rel(r.badge), name: rel(r.name) };
 }
+function mulBox(b, k, dx = 0, dy = 0) { return b ? { x: (b.x + dx) * k, y: (b.y + dy) * k, w: b.w * k, h: b.h * k } : null; }
 function scaleBox(b, s) {
   if (!b) return null;
   // v1.8.0 までの下書きには y/h が無い（行の高さいっぱい）
@@ -37,6 +40,8 @@ async function videoSource(file, interval) {
     kind: 'video', maxWidth, count: times.length, unit: 'フレーム', staticSkip: true,
     info: { video: { w: vid.video.videoWidth, h: vid.video.videoHeight }, sizes: [{ w: vid.video.videoWidth, h: vid.video.videoHeight }], duration: dur, interval },
     grab: (i, canvas) => grabFrame(vid, times[i], canvas, maxWidth),
+    // 文字認識用：縮小しない元の解像度
+    grabFull: (i, canvas) => grabFrame(vid, times[i], canvas, vid.video.videoWidth),
     label: i => times[i].toFixed(1) + '秒',
     calibration: canvas => (async () => { const a = []; for (const t of calTimes) a.push(await grabFrame(vid, t, canvas, maxWidth)); return a; })(),
     close: () => vid.close(),
@@ -56,6 +61,8 @@ async function photoSource(files) {
     kind: 'photo', maxWidth: targetW, count: list.length, unit: '枚', staticSkip: false,
     info: { photos: list.length, photo: first, sizes },
     grab: (i, canvas) => grabPhoto(list[i], canvas, targetW),
+    // 文字認識用：縮小しない元の解像度
+    grabFull: (i, canvas) => grabPhoto(list[i], canvas, sizes[i] && sizes[i].w ? sizes[i].w : targetW),
     label: i => `${i + 1}枚目`,
     calibration: canvas => (async () => { const a = []; const step = Math.max(1, Math.ceil(list.length / 12)); for (let i = 0; i < list.length; i += step) a.push(await grabPhoto(list[i], canvas, targetW)); return a; })(),
     close: () => {},
@@ -82,9 +89,11 @@ async function importFrom(src, opts) {
     // 1) レイアウト推定
     onProgress({ phase: 'レイアウトを推定中', ratio: 0 });
     const calImgs = await src.calibration(canvas);
-    const L = calibrate(calImgs);
+    const L = calibrate(calImgs, { priceBadge: !!rules.priceBadge });
     calImgs.length = 0;
-    onLog(L.mode === 'grid'
+    onLog(L.mode === 'badge'
+      ? `レイアウト: カード ${L.colCount}列・価格バッジあり・商品名の欄${L.nameH ? 'あり' : 'なし（画面に商品名が出ていない表示）'}（画像 ${L.H}px・段の間隔 ${Math.round(L.P)}px・解析幅 ${L.w}px）`
+      : L.mode === 'grid'
       ? `レイアウト: グリッド ${L.colCount}列（画像 ${L.H}px・間隔 ${L.P}px・解析幅 ${L.w}px）`
       : `レイアウト: リスト${L.layoutGuessed ? '（推定できず仮の値）' : ''}（行 ${L.H}px・間隔 ${L.P}px・解析幅 ${L.w}px）`);
 
@@ -93,7 +102,9 @@ async function importFrom(src, opts) {
     const dupes = [];     // 重複として除いた出現（黙って消さないため記録）
     let frames = 0, skippedStatic = 0, skippedOther = 0, prevSig = null, prevProf = null, prevRows = null, overlapHits = 0;
     let debug = null;
+    const perFrame = []; // 1枚ごと：検出したカード数・新しい物・重複
     for (let fi = 0; fi < src.count; fi++) {
+      perFrame[fi] = { cards: 0, fresh: 0, dupes: 0, skipped: false };
       if (isCancelled()) throw new Error('キャンセルしました');
       const t = fi;
       onProgress({ phase: `${src.kind === 'photo' ? '写真' : 'フレーム'}を解析中（${fi + 1}/${src.count}）`, ratio: 0.05 + 0.45 * (fi / src.count) });
@@ -105,7 +116,7 @@ async function importFrom(src, opts) {
       const det = detectRows(img, L);
       // 背景色がメルカリの一覧と大きく違うフレーム（録画の最初と最後に写るコントロールセンター等）は読み飛ばす
       const bgDiff = Math.abs(det.bg[0] - L.bg[0]) + Math.abs(det.bg[1] - L.bg[1]) + Math.abs(det.bg[2] - L.bg[2]);
-      if (bgDiff > 60) { skippedOther++; prevProf = null; prevRows = null; if (src.kind === 'photo') onLog(`${src.label(fi)}: 一覧の画面ではないので飛ばしました`); continue; }
+      if (bgDiff > 60) { skippedOther++; perFrame[fi].skipped = true; prevProf = null; prevRows = null; if (src.kind === 'photo') onLog(`${src.label(fi)}: 一覧の画面ではないので飛ばしました`); continue; }
       const { rows } = det;
       const prof = scrollProfile(img, L);
       const shift = prevProf ? estimateShift(prevProf, prof) : null;
@@ -118,7 +129,9 @@ async function importFrom(src, opts) {
         const cmp = r.text && L.mode === 'grid' ? r.text : { x: (r.text || r.thumb).x, y: r.thumb.y, w: (r.text || r.thumb).w, h: r.thumb.h };
         const tx = dHash(img, cmp, 17, 8);
         const sharp = sharpness(img, r.text || r.overlay || r.thumb);
-        const sold = useTriangle ? detectSold(img, r.thumb) : { sold: false, score: 0 };
+        // 画像の上（SOLD の三角がある所）が固定の見出しに隠れている時は、SOLD の判定に使わない
+        const sold = useTriangle && !r.clipped ? detectSold(img, r.thumb) : { sold: false, score: 0 };
+        const soldSeen = useTriangle && r.clipped ? 0 : 1;
         const fine = fineGrid(img, cmp, 48, 12);
         const boxes = relBoxes(r);
         let match = null, bestD = 1e9;
@@ -148,10 +161,15 @@ async function importFrom(src, opts) {
         if (match) {
           curRows.push({ top: r.top, col: r.col, u: match });
           match.seen++;
+          match.soldSeen = (match.soldSeen || 0) + soldSeen;
           match.soldVotes += sold.sold ? 1 : 0;
           const small = await cropToBlob(canvas, r.row, 0.6, DUPE_W);
-          dupes.push({ id: uid(), of: match.id, dist: bestD, t, top: r.top, blob: small, row: r.row, textBox: boxes.text, overlayBox: boxes.overlay, sold: sold.sold, thumbHash: th, textHash: tx, sharp });
-          if (sharp > match.sharp * 1.15) {
+          dupes.push({ id: uid(), of: match.id, dist: bestD, t, top: r.top, blob: small, row: r.row, textBox: boxes.text, overlayBox: boxes.overlay, badgeBox: boxes.badge, nameBox: boxes.name, sold: sold.sold, thumbHash: th, textHash: tx, sharp });
+          perFrame[fi].dupes++;
+          // カード表示：画像の上が隠れていない（より全体が見えている）写真の方を使う。それ以外はくっきりした方
+          const better = L.mode === 'badge' ? r.thumb.h > match.thumbH + 2 : sharp > match.sharp * 1.15;
+          if (better) {
+            match.thumbH = r.thumb.h; match.fi = fi; match.rowAbs = r.row; match.badgeAbs = r.badge; match.nameAbs = r.name;
             match.sharp = sharp;
             match.blob = await cropToBlob(canvas, r.row, 0.85, maxWidth);
             match.t = t;
@@ -160,17 +178,20 @@ async function importFrom(src, opts) {
           }
         } else {
           const nu = {
-            id: uid(), t, seen: 1, soldVotes: sold.sold ? 1 : 0, soldScore: sold.score,
+            id: uid(), t, seen: 1, soldSeen, soldVotes: sold.sold ? 1 : 0, soldScore: sold.score,
             thumbHash: th, textHash: tx, sharp, inferred: r.inferred,
             blob: await cropToBlob(canvas, r.row, 0.85, maxWidth), scale: Math.min(1, maxWidth / r.row.w),
             textBox: boxes.text, overlayBox: boxes.overlay, fine,
+            fi, first: fi, thumbH: r.thumb.h, rowAbs: r.row, badgeAbs: r.badge, nameAbs: r.name,
           };
+          perFrame[fi].fresh++;
           uniq.push(nu);
           curRows.push({ top: r.top, col: r.col, u: nu });
         }
       }
       prevRows = curRows;
-      if (src.kind === 'photo') onLog(`${src.label(fi)}: 商品 ${rows.length}件（新しい物 ${curRows.filter(c => c.u.t === t && c.u.seen === 1).length}件）`);
+      perFrame[fi].cards = rows.length;
+      if (src.kind === 'photo') onLog(`${src.label(fi)}: カード ${rows.length}件を検出（新しい物 ${perFrame[fi].fresh}件・重複 ${perFrame[fi].dupes}件）`);
     }
     onLog(`検出した商品 ${uniq.length}件・重複 ${dupes.length}件`);
     // 検出の様子（最も多く検出したフレームに枠を描いた画像）
@@ -184,40 +205,84 @@ async function importFrom(src, opts) {
         ctx.strokeRect(r.thumb.x, r.thumb.y, r.thumb.w, r.thumb.h);
         ctx.strokeStyle = '#3b82f6';
         if (r.text) ctx.strokeRect(r.text.x, r.text.y, r.text.w, r.text.h);
+        if (r.badge) { ctx.strokeStyle = '#ec4899'; ctx.strokeRect(r.badge.x, r.badge.y, r.badge.w, r.badge.h); }
         if (r.overlay) { ctx.strokeStyle = '#a855f7'; ctx.strokeRect(r.overlay.x, r.overlay.y, r.overlay.w, r.overlay.h); }
       }
       debugBlob = await cropToBlob(canvas, { x: 0, y: 0, w: canvas.width, h: canvas.height }, 0.7, 600);
     }
 
-    // 3) 文字認識（重複を除いた商品だけ）
-    const items = [];
-    for (let i = 0; i < uniq.length; i++) {
+    // 3) 文字認識（重複を除いた商品だけ）。縮小しない元の解像度の写真から、カードごとに切り取って読む
+    const results = new Map();
+    const order = uniq.map((u, i) => i).sort((a, b) => uniq[a].fi - uniq[b].fi || a - b);
+    const full = document.createElement('canvas');
+    let loaded = -1, k = 1, done = 0;
+    const status = m => onProgress({ phase: `文字認識の準備: ${m.status}`, ratio: 0.5 });
+    for (const i of order) {
       if (isCancelled()) throw new Error('キャンセルしました');
-      onProgress({ phase: `文字を読み取り中（${i + 1}/${uniq.length}）`, ratio: 0.5 + 0.5 * (i / Math.max(1, uniq.length)) });
+      onProgress({ phase: `文字を読み取り中（${done + 1}/${uniq.length}）`, ratio: 0.5 + 0.5 * (done / Math.max(1, uniq.length)) });
+      done++;
       const u = uniq[i];
-      const tb = scaleBox(u.textBox, u.scale), ob = scaleBox(u.overlayBox, u.scale);
+      if (loaded !== u.fi) {
+        await src.grabFull(u.fi, full);
+        loaded = u.fi;
+        k = full.width / maxWidth;
+      }
       let res;
       try {
-        res = await readItem(u.blob, tb, m => onProgress({ phase: `文字認識の準備: ${m.status}`, ratio: 0.5 }), rules, ob);
+        if (L.mode === 'badge') {
+          res = await readCard(full, mulBox(u.badgeAbs, k), mulBox(u.nameAbs, k), rules, status);
+        } else {
+          // リスト・グリッド：その商品の行だけを元の解像度で切り取って読む
+          const rb = u.rowAbs, c = document.createElement('canvas');
+          c.width = Math.max(1, Math.round(rb.w * k)); c.height = Math.max(1, Math.round(rb.h * k));
+          c.getContext('2d').drawImage(full, rb.x * k, rb.y * k, rb.w * k, rb.h * k, 0, 0, c.width, c.height);
+          res = await readItem(c, mulBox(u.textBox, k), status, rules, mulBox(u.overlayBox, k));
+          const pOk = res.price !== null && plausiblePrice(res.price, rules);
+          const g = garbleCheck(res.name);
+          res.rawName = res.name;
+          res.nameStatus = g.empty ? 'empty' : g.garbled ? 'garbled' : 'ok';
+          res.nameWhy = g.why;
+          if (g.garbled) res.name = '';
+          res.priceStatus = res.price === null ? 'unreadable' : !pOk ? 'implausible' : res.priceMismatch ? 'unsure' : 'ok';
+          if (!pOk && res.price !== null) { res.priceRead = res.price; res.price = null; res.priceMismatch = true; }
+        }
       } catch (e) {
-        throw new Error(`文字認識でエラーが発生しました（${i + 1}件目）: ${e && e.stack ? e.stack : e}`);
+        throw new Error(`文字認識でエラーが発生しました（${done}件目）: ${e && e.stack ? e.stack : e}`);
       }
-      onLog(`${i + 1}/${uniq.length}: ${res.name || '（商品名なし）'} ${res.price !== null ? '¥' + res.price.toLocaleString() : '（価格なし）'}`);
-      items.push({
+      results.set(i, res);
+      const priceTxt = res.price !== null ? '¥' + res.price.toLocaleString() : res.priceStatus === 'implausible' ? `（あり得ない値段 ${res.priceRead}）` : '（値段が読めない）';
+      if (res.nameStatus === 'garbled') onLog(`${done}/${uniq.length}: 除外（商品名が文字化け: ${res.nameWhy || '読めない'}）「${(res.rawName || '').slice(0, 30)}」 ${priceTxt}`);
+      else onLog(`${done}/${uniq.length}: ${res.name || (res.nameStatus === 'none' ? '（商品名の欄なし）' : '（商品名なし）')} ${priceTxt}${res.priceStatus === 'unsure' ? '（要確認）' : ''}`);
+    }
+    const items = [];
+    const why = { noPrice: 0, garbled: 0, implausible: 0 };
+    for (let i = 0; i < uniq.length; i++) {
+      const u = uniq[i], res = results.get(i);
+      const pf = perFrame[u.first];
+      if (res.priceStatus === 'unreadable') { why.noPrice++; pf.noPrice = (pf.noPrice || 0) + 1; }
+      if (res.priceStatus === 'implausible') { why.implausible++; pf.implausible = (pf.implausible || 0) + 1; }
+      const it = {
         id: u.id,
         name: res.name,
         price: res.price,
         priceConf: res.priceConf,
-        priceMismatch: res.priceMismatch,
-        sold: (useTriangle && u.soldVotes / u.seen >= 0.5) || (useText && textHasSold(res.raw, rules)),
+        priceMismatch: !!res.priceMismatch,
+        sold: (useTriangle && (u.soldSeen ? u.soldVotes / u.soldSeen >= 0.5 : u.soldVotes > 0)) || (useText && textHasSold(res.raw, rules)),
         soldVotes: u.soldVotes, seen: u.seen,
         blob: u.blob,
         thumbHash: u.thumbHash,
         textHash: u.textHash,
         inferred: u.inferred,
         raw: res.raw,
-        textBox: tb, overlayBox: ob,
-      });
+        textBox: scaleBox(u.textBox, u.scale), overlayBox: scaleBox(u.overlayBox, u.scale),
+      };
+      if (res.nameStatus === 'garbled') {
+        // 文字化けした件は商品にしない。黙って消さず「除いた分」に理由付きで残す（戻せる）
+        why.garbled++; pf.garbled = (pf.garbled || 0) + 1;
+        dupes.push({ id: u.id, of: null, reason: 'garbled', why: res.nameWhy, dist: 1e6, t: u.t, top: 0, blob: u.blob, row: { w: maxWidth }, sold: it.sold, thumbHash: u.thumbHash, textHash: u.textHash, item: { ...it, name: '' } });
+        continue;
+      }
+      items.push(it);
     }
     // 4) 商品名＋価格が同じで、商品画像もほぼ同じ物は同じ商品（写真の重なりの取りこぼし対策）。黙って消さず重複に回す
     const kept = [];
@@ -227,26 +292,59 @@ async function importFrom(src, opts) {
       if (twin) {
         twin.seen += it.seen;
         const u = uniq.find(x => x.id === it.id);
+        if (u && perFrame[u.first]) { perFrame[u.first].fresh--; perFrame[u.first].dupes++; }
         dupes.push({ id: it.id, of: twin.id, dist: hamming(twin.thumbHash, it.thumbHash), t: u ? u.t : 0, top: 0, blob: it.blob, row: { w: it.blob ? maxWidth : DUPE_W }, textBox: it.textBox, overlayBox: it.overlayBox, sold: it.sold, thumbHash: it.thumbHash, textHash: it.textHash, sameText: true });
       } else kept.push(it);
     }
     for (const d of dupes) d.where = src.label(d.t);
+    const firstOf = new Map(uniq.map(u => [u.id, u.first]));
+    for (const it of kept) {
+      const pf = perFrame[firstOf.get(it.id)];
+      if (!pf) continue;
+      pf.name = (pf.name || 0) + (it.name ? 1 : 0);
+      pf.price = (pf.price || 0) + (it.price !== null ? 1 : 0);
+    }
+    // 1枚ごとの結果（検出したカード・商品名が読めた・価格が読めた・文字化け・重複）
+    const sameText = dupes.filter(d => d.sameText).length;
+    const realDupes = dupes.filter(d => d.reason !== 'garbled').length;
+    onLog(`― 1枚ごとの結果（${src.kind === 'photo' ? '画像 ' + src.count + '枚' : '動画 ' + frames + 'フレーム'}）―`);
+    for (let fi = 0; fi < src.count; fi++) {
+      const f = perFrame[fi];
+      if (!f) continue;
+      if (f.skipped) { onLog(`${src.label(fi)}: 一覧の画面ではないので飛ばした`); continue; }
+      if (src.kind !== 'photo' && !f.cards) continue;
+      onLog(`${src.label(fi)}: カード ${f.cards}件・新規 ${f.fresh}件・商品名 ${f.name || 0}件・価格 ${f.price || 0}件・文字化け ${f.garbled || 0}件・重複 ${f.dupes}件`);
+    }
+    const nOk = kept.filter(i => i.name).length, pOk = kept.filter(i => i.price !== null).length;
+    onLog(`合計: カード ${perFrame.reduce((a, f) => a + (f ? f.cards : 0), 0)}件を検出 → 新規 ${kept.length}件・重複 ${realDupes}件・文字化けで除外 ${why.garbled}件`);
+    if (kept.length) onLog(`読めた割合: 商品名 ${nOk}/${kept.length}件（${Math.round(nOk * 100 / kept.length)}%）・価格 ${pOk}/${kept.length}件（${Math.round(pOk * 100 / kept.length)}%）${L.mode === 'badge' && !L.nameH ? '（この画面には商品名が出ていません）' : ''}`);
+    onLog(`理由別: 値段が読めない ${why.noPrice}件／商品名が文字化け ${why.garbled}件／あり得ない値段 ${why.implausible}件／重複 ${realDupes}件${sameText ? '（うち商品名と価格が同じ ' + sameText + '件）' : ''}`);
     onProgress({ phase: '完了', ratio: 1 });
     return {
       items: kept, dupes, debugBlob,
-      stats: { source: src.kind, unit: src.unit, maxWidth, ...src.info, frames, skippedStatic, skippedOther, overlapHits, layout: L },
+      stats: { source: src.kind, unit: src.unit, maxWidth, ...src.info, frames, skippedStatic, skippedOther, overlapHits, layout: { ...L, cols: L.cols } , reasons: why },
     };
   }
 }
 
-// 重複として除いた出現を、別の商品として戻す（その場で文字認識する）
+// 重複・文字化けとして除いた出現を、別の商品として戻す（その場で文字認識する）
 export async function restoreDupe(d, rules) {
+  if (d.reason === 'garbled' && d.item) return { ...d.item, restored: true };
   const scale = d.sameText ? 1 : Math.min(1, DUPE_W / d.row.w);
-  const tb = scaleBox(d.textBox, scale), ob = scaleBox(d.overlayBox, scale);
-  const res = await readItem(d.blob, tb, null, rules, ob);
+  let res;
+  if (d.badgeBox) {
+    // 価格バッジのカード：切り抜き画像を拡大して読む
+    const bmp = await createImageBitmap(d.blob);
+    const c = document.createElement('canvas'); c.width = bmp.width; c.height = bmp.height;
+    c.getContext('2d').drawImage(bmp, 0, 0); bmp.close && bmp.close();
+    res = await readCard(c, scaleBox(d.badgeBox, scale), d.nameBox ? scaleBox(d.nameBox, scale) : null, rules, null);
+  } else {
+    const tb = scaleBox(d.textBox, scale), ob = scaleBox(d.overlayBox, scale);
+    res = await readItem(d.blob, tb, null, rules, ob);
+  }
   return {
     id: d.id, name: res.name, price: res.price, priceConf: res.priceConf, priceMismatch: res.priceMismatch, sold: d.sold,
-    soldVotes: d.sold ? 1 : 0, seen: 1, blob: d.blob, thumbHash: d.thumbHash, textHash: d.textHash, raw: res.raw, textBox: tb, overlayBox: ob,
+    soldVotes: d.sold ? 1 : 0, seen: 1, blob: d.blob, thumbHash: d.thumbHash, textHash: d.textHash, raw: res.raw, textBox: scaleBox(d.textBox, scale), overlayBox: scaleBox(d.overlayBox, scale),
     restored: true,
   };
 }

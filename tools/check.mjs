@@ -29,3 +29,14 @@ assert.equal(templateFromURL('見て https://shop.example.jp/list?cat=3&kw=seiko
 assert.equal(templateFromURL('https://jp.mercari.com/search?keyword=G-SHOCK%20%E9%99%90%E5%AE%9A&status=sold_out', 'G-SHOCK 限定').url, 'https://jp.mercari.com/search?keyword={q}&status=sold_out');
 assert.throws(() => templateFromURL('https://example.com/item/12345', ''));
 console.log('OK: 「その他」URL の登録');
+import { strictPrice, garbleCheck, modelTokens } from '../js/parse.js';
+assert.equal(strictPrice('¥1,190').value, 1190);
+assert.equal(strictPrice('¥ 29,620').value, 29620);
+assert.equal(strictPrice('¥2a,1').ok, false);
+assert.equal(strictPrice('¥6.160').value, 6160);
+assert.equal(garbleCheck('カシオ Gショック GST-B400-1AJF 箱付き').garbled, false);
+assert.equal(garbleCheck('ポケモンカード 151 BOX シュリンク付き').garbled, false);
+assert.equal(garbleCheck('ー 一 | 人 了 ~ 4 ミ').garbled, true);
+assert.equal(garbleCheck('了開4でで-くHOQCK AWにに-M100くSR-2AIFカカシオ人ショックDDひW-EEGQOQLIIFEF-1IF中古').garbled, true);
+assert.deepEqual(modelTokens('CASIO G-SHOCK DW-5600UE-1JF GLX-5600 GA-100CB'), ['DW-5600UE-1JF', 'GLX-5600', 'GA-100CB']);
+console.log('OK: 価格の厳密な読み・文字化けの判定・型番');

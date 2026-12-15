@@ -13,17 +13,17 @@ export const PLATFORMS = [
   {
     id: 'mercari', name: 'メルカリ', short: 'メルカリ',
     url: 'https://jp.mercari.com/search?keyword={q}',
-    rules: { soldMark: 'triangle', soldWords: ['SOLD'], pricePrefer: [], skipWords: [] },
+    rules: { soldMark: 'triangle', soldWords: ['SOLD'], pricePrefer: [], skipWords: [], minPrice: 300, maxPrice: 9999999, priceBadge: true },
   },
   {
     id: 'yfleamarket', name: 'ヤフーフリマ', short: 'ヤフーフリマ',
     url: 'https://paypayfleamarket.yahoo.co.jp/search/{q}',
-    rules: { soldMark: 'both', soldWords: ['SOLD', '売り切れ', '売切'], pricePrefer: [], skipWords: [] },
+    rules: { soldMark: 'both', soldWords: ['SOLD', '売り切れ', '売切'], pricePrefer: [], skipWords: [], minPrice: 100, maxPrice: 9999999 },
   },
   {
     id: 'rakuma', name: '楽天ラクマ', short: 'ラクマ',
     url: 'https://fril.jp/s?query={q}',
-    rules: { soldMark: 'both', soldWords: ['SOLD', 'SOLD OUT', '売り切れ', '売切'], pricePrefer: [], skipWords: [] },
+    rules: { soldMark: 'both', soldWords: ['SOLD', 'SOLD OUT', '売り切れ', '売切'], pricePrefer: [], skipWords: [], minPrice: 300, maxPrice: 9999999 },
   },
   {
     id: 'yauction', name: 'ヤフオク', short: 'ヤフオク',

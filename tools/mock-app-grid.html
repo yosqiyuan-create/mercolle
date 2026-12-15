@@ -1,0 +1,44 @@
+<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<!-- テスト用：メルカリ アプリ風のタブレット3列グリッド（細い隙間・白背景の商品写真・価格バッジ）。実物ではない模型 -->
+<style>
+body{margin:0;font-family:"IPAPGothic",sans-serif;background:#fff;color:#222}
+.sb{position:fixed;top:0;left:0;right:0;height:24px;background:#f5f5f5;font:12px sans-serif;color:#333;padding:5px 12px;box-sizing:border-box;z-index:3}
+.hdr{position:fixed;top:24px;left:0;right:0;height:108px;background:#fff;z-index:2;border-bottom:1px solid #e5e5e5}
+.hdr .s{margin:10px 12px 0;height:40px;border-radius:20px;background:#f2f2f2;font-size:15px;line-height:40px;padding-left:16px;color:#333}
+.hdr .chips{margin:10px 12px;display:flex;gap:8px}.hdr .chips span{border:1px solid #ccc;border-radius:16px;padding:6px 12px;font-size:13px}
+.ftr{position:fixed;bottom:0;left:0;right:0;height:56px;background:#fff;border-top:1px solid #ddd;z-index:2;display:flex;justify-content:space-around;align-items:center;font-size:11px;color:#666}
+.grid{display:grid;column-gap:2px;padding:140px 0 70px}
+.card{position:relative}
+.th{position:relative;aspect-ratio:1;overflow:hidden;background:#fff}
+.sold{position:absolute;left:0;top:0;width:0;height:0;border-top:60px solid #ff333f;border-right:60px solid transparent}
+.sold i{position:absolute;left:4px;top:-50px;color:#fff;font-size:11px;font-style:normal;font-weight:bold;transform:rotate(-45deg);font-family:sans-serif}
+.pill{position:absolute;left:0;bottom:14px;background:rgba(0,0,0,.55);color:#fff;font-weight:bold;font-size:17px;padding:3px 12px 3px 8px;border-radius:0 16px 16px 0;font-family:sans-serif}
+.pill small{font-size:12px;margin-right:1px}
+.t{font-size:13px;line-height:18px;height:36px;overflow:hidden;margin:6px 6px 4px;color:#333}
+.w{position:absolute;border-radius:50%}
+.lbl{position:absolute;font:bold 12px sans-serif;letter-spacing:1px}
+</style></head><body>
+<div class="sb">12:34　　　　　　　　　　　　　　　　　　　　　　　　　　▼ 85%</div>
+<div class="hdr"><div class="s">Gショック</div><div class="chips"><span>並び替え</span><span>絞り込み</span><span>販売中のみ</span><span>カテゴリー</span></div></div>
+<div class="grid" id="G"></div>
+<div class="ftr"><span>ホーム</span><span>お知らせ</span><span>出品</span><span>支払い</span><span>マイページ</span></div>
+<script>
+const items=window.ITEMS, C=window.COLS||3, NAMES=window.NAMES;
+const G=document.getElementById('G'); G.style.gridTemplateColumns=`repeat(${C},1fr)`; G.style.rowGap=NAMES?'10px':'2px';
+items.forEach((it,i)=>{
+ const c=document.createElement('div');c.className='card';
+ const th=document.createElement('div');th.className='th';
+ const h=(i*47)%360, dark=i%5===3;
+ th.style.background=dark?`linear-gradient(${i*37}deg,#333,hsl(${h},20%,30%))`:(i%4===1?'#fafafa':'#fff');
+ // 腕時計らしき物（ベルト＋丸い本体）
+ th.insertAdjacentHTML('beforeend',`<div style="position:absolute;left:42%;top:4%;width:16%;height:92%;background:hsl(${h},${i%3?10:60}%,${i%2?20:45}%);border-radius:6px"></div>`+
+  `<div class="w" style="left:24%;top:24%;width:52%;height:52%;background:hsl(${h},${i%3?10:60}%,${i%2?15:40}%);border:3px solid #888"></div>`+
+  `<div class="w" style="left:33%;top:33%;width:34%;height:34%;background:${i%2?'#cde':'#222'}"></div>`+
+  `<div class="lbl" style="left:36%;top:28%;color:${i%2?'#fff':'#ddd'}">${i%3?'G-SHOCK':'CASIO'}</div>`);
+ if(it.sold) th.insertAdjacentHTML('beforeend','<div class="sold"><i>SOLD</i></div>');
+ th.insertAdjacentHTML('beforeend',`<div class="pill"><small>¥</small>${it.price.toLocaleString()}</div>`);
+ c.appendChild(th);
+ if(NAMES) c.insertAdjacentHTML('beforeend',`<div class="t">${it.name}</div>`);
+ G.appendChild(c);
+});
+</script></body></html>

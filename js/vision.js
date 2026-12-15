@@ -264,19 +264,297 @@ function calibrateGrid(imgs, bg, masks) {
   };
 }
 
-// 複数フレームからレイアウトを推定する（リスト表示 or グリッド表示）
-export function calibrate(imgs) {
+// 画面の上に固定で出ている物（ステータスバー・検索欄・絞り込み）の下端。写真が2枚以上ある時だけ分かる
+function staticTop(imgs) {
+  if (imgs.length < 2) return 0;
+  const w = imgs[0].width, h = Math.min(...imgs.map(i => i.height));
+  let y = 0;
+  for (; y < h * 0.4; y++) {
+    let mx = 0, mn = 1e9;
+    for (const img of imgs) {
+      let s = 0; const r = y * w * 4;
+      for (let x = 0; x < w; x += 5) { const i = r + x * 4; s += img.data[i] + img.data[i + 1] * 2 + img.data[i + 2]; }
+      s /= Math.ceil(w / 5) * 4;
+      mx = Math.max(mx, s); mn = Math.min(mn, s);
+    }
+    if (mx - mn > 1.5) break;
+  }
+  return y;
+}
+
+// 列の推定（隙間が細い・白背景の商品写真で列の境目が見えにくいグリッド用）。
+// 列は同じ幅で並ぶので、「列の境目＝どの写真でもほぼ背景」「列の中央＝何か写っている」になる列数と位置を探す
+function periodicColumns(imgs, masks) {
+  const w = imgs[0].width;
+  const P = new Float32Array(w);
+  for (let mi = 0; mi < masks.length; mi++) {
+    const mh = imgs[mi].height;
+    const p = colProfile(masks[mi], w, mh, Math.round(mh * 0.15), Math.round(mh * 0.85));
+    for (let x = 0; x < w; x++) P[x] += p[x] / masks.length;
+  }
+  // 隣り合う画素の明るさの差（列の境目では、違う写真どうしが接するので縦の線になる）
+  const E = new Float32Array(w);
+  for (const img of imgs) {
+    const { data } = img, mh = img.height;
+    for (let y = Math.round(mh * 0.15); y < Math.round(mh * 0.85); y += 2) {
+      const r = y * w * 4;
+      for (let x = 1; x < w; x++) { const i = r + x * 4; E[x] += Math.abs(lumAt(data, i) - lumAt(data, i - 4)); }
+    }
+  }
+  const spikeAt = x => {
+    x = Math.round(x); let pk = 0; for (let d = -2; d <= 2; d++) if (x + d > 0 && x + d < w) pk = Math.max(pk, E[x + d]);
+    const nb = []; for (let d = 4; d <= 20; d++) { if (x - d > 0) nb.push(E[x - d]); if (x + d < w) nb.push(E[x + d]); }
+    nb.sort((a, b) => a - b); const med = nb.length ? nb[nb.length >> 1] : 0;
+    return pk / (med + 1e-3 + pk * 0.02);
+  };
+  const minAt = x => { let v = 1; for (let d = -2; d <= 2; d++) { const xx = Math.round(x) + d; if (xx >= 0 && xx < w) v = Math.min(v, P[xx]); } return v; };
+  const meanIn = (a, b) => { let s = 0, n = 0; for (let x = Math.round(a); x < Math.round(b); x++) { s += P[x]; n++; } return n ? s / n : 0; };
+  let best = null;
+  for (let n = 2; n <= 6; n++) {
+    for (let m = 0; m <= Math.round(w * 0.05); m++) {
+      const p = (w - 2 * m) / n;
+      let cmin = 1, csum = 0;
+      for (let k = 0; k < n; k++) { const c = meanIn(m + k * p + p * 0.3, m + k * p + p * 0.7); cmin = Math.min(cmin, c); csum += c; }
+      if (cmin < 0.08) continue;
+      // 境目ごとに「ほぼ背景の隙間」か「くっきりした縦の線」のどちらかがある事
+      let g = 0, ev = 0, okAll = true;
+      for (let k = 1; k < n; k++) {
+        const x = m + k * p, low = minAt(x), sp = spikeAt(x);
+        g += low;
+        const e = Math.max(low < 0.04 && low < cmin * 0.3 ? 1 : 0, Math.min(1, (sp - 2) / 4));
+        if (e <= 0) { okAll = false; break; }
+        ev += e;
+      }
+      if (!okAll) continue;
+      g /= (n - 1);
+      const score = ev / (n - 1) + csum / n * 0.2 - g - (m / w) * 3;
+      if (!best || score > best.score + 1e-6) best = { n, m, p, g, score };
+    }
+  }
+  if (!best) return null;
+  const cols = [];
+  for (let k = 0; k < best.n; k++) {
+    let x0 = Math.round(best.m + k * best.p), x1 = Math.round(best.m + (k + 1) * best.p);
+    // 境目の隙間（ほぼ背景）を少しだけ外す（価格バッジは列の左端に付くので削りすぎない）
+    const cap = Math.max(1, Math.round(w * 0.006));
+    for (let d = 0; d < cap && x0 < x1 - 10 && P[x0] < 0.01; d++) x0++;
+    for (let d = 0; d < cap && x1 > x0 + 10 && P[x1 - 1] < 0.01; d++) x1--;
+    cols.push({ x0, x1 });
+  }
+  return { cols, gutter: best.g };
+}
+
+function lumAt(d, i) { return d[i] * 0.299 + d[i + 1] * 0.587 + d[i + 2] * 0.114; }
+// 価格札の暗さ（SOLD の赤い三角は札ではないので除く）
+function badgeDark(d, i) { return lumAt(d, i) < 150 && !(d[i] > 150 && d[i] - d[i + 1] > 80 && d[i] - d[i + 2] > 70); }
+
+// 価格バッジ（商品画像の左下に重なった、暗い札の上の白い「¥1,234」）を列ごとに探す。
+// 白い画素のうち、左右とも近くに暗い画素がある物（＝札の上の文字）が並ぶ行の帯を、文字の帯とする
+export function findBadges(img, col, yMin, yMax) {
+  const { data, width } = img;
+  const cw = col.x1 - col.x0;
+  const xa = col.x0 + 1, xb = Math.min(width - 1, col.x0 + Math.round(cw * 0.45));
+  const r = Math.max(3, Math.round(cw * 0.05));
+  const rows = new Uint16Array(img.height), lefts = new Int32Array(img.height), rights = new Int32Array(img.height);
+  for (let y = Math.max(0, yMin); y < Math.min(img.height, yMax); y++) {
+    const row = y * width * 4;
+    let cnt = 0, lx = 1e9, rx = -1, lastDark = -1e9;
+    // 右側の暗い画素の位置（右から走査して次の暗い画素）
+    const nextDark = new Int32Array(xb - xa + 1).fill(1e9);
+    let nd = 1e9;
+    for (let x = xb; x >= xa; x--) { const i = row + x * 4; if (badgeDark(data, i)) nd = x; nextDark[x - xa] = nd; }
+    for (let x = xa; x <= xb; x++) {
+      const i = row + x * 4;
+      if (badgeDark(data, i)) { lastDark = x; continue; }
+      const mn = Math.min(data[i], data[i + 1], data[i + 2]), mx = Math.max(data[i], data[i + 1], data[i + 2]);
+      if (mn > 190 && mx - mn < 50 && x - lastDark <= r && nextDark[x - xa] - x <= r) { cnt++; if (x < lx) lx = x; rx = x; }
+    }
+    rows[y] = cnt; lefts[y] = lx; rights[y] = rx;
+  }
+  const out = [];
+  const minH = Math.max(3, cw * 0.018), maxH = cw * 0.11;
+  let st = -1, last = -1;
+  const flush = () => {
+    if (st < 0) return;
+    const hh = last - st + 1;
+    if (hh >= minH && hh <= maxH) {
+      let lx = 1e9, rx = -1, tot = 0;
+      for (let y = st; y <= last; y++) { if (rows[y]) { lx = Math.min(lx, lefts[y]); rx = Math.max(rx, rights[y]); tot += rows[y]; } }
+      // 文字は列の左端の近くから始まり、ある程度の幅がある（¥と3桁以上）
+      // 札の上の文字か：文字の範囲の大半が暗い（白い背景の上の黒い文字＝商品名の行ではない）
+      let dk = 0, nn = 0;
+      for (let y = st; y <= last; y++) { const row = y * width * 4; for (let x = col.x0 + 1; x <= rx; x += 2) { nn++; if (badgeDark(data, row + x * 4)) dk++; } }
+      if (lx - col.x0 <= cw * 0.12 && rx - lx >= cw * 0.08 && tot >= hh * 3 && nn && dk / nn >= 0.4) out.push({ top: st, bottom: last + 1, yc: (st + last + 1) / 2, x0: lx, x1: rx + 1 });
+    }
+    st = -1;
+  };
+  for (let y = Math.max(0, yMin); y < Math.min(img.height, yMax); y++) {
+    if (rows[y] >= 2) { if (st < 0) st = y; last = y; }
+    else if (st >= 0 && y - last > 1) flush();
+  }
+  flush();
+  return out;
+}
+
+// 価格バッジのあるグリッド（メルカリ）のレイアウト：列・段の間隔・バッジから画像の下端までの距離・商品名の欄の有無
+function calibrateBadge(imgs, bg, masks, cols) {
+  const top = staticTop(imgs), bottom = staticBottom(imgs);
+  const cw = Math.round(cols.reduce((a, c) => a + c.x1 - c.x0, 0) / cols.length);
+  const all = [], diffs = [], hts = [];
+  for (const img of imgs) {
+    for (const c of cols) {
+      const bs = findBadges(img, c, top, Math.min(img.height, bottom));
+      all.push(...bs.map(b => ({ ...b, img, c })));
+      for (const b of bs) hts.push(b.bottom - b.top);
+      for (let i = 1; i < bs.length; i++) { const d = bs[i].yc - bs[i - 1].yc; if (d >= cw * 0.8 && d <= cw * 2.2) diffs.push(d); }
+    }
+  }
+  // 列ごとに1枚あたり平均1個以上見つからないなら、価格バッジの画面ではない
+  if (all.length < Math.max(3, imgs.length * cols.length * 0.5) || diffs.length < 2) return null;
+  diffs.sort((a, b) => a - b);
+  const Py = diffs[diffs.length >> 1];
+  // 段の間隔がそろっているか（バッジでない物を拾っていないか）
+  const okD = diffs.filter(d => Math.abs(d - Py) <= Py * 0.05).length;
+  if (okD < diffs.length * 0.6) return null;
+  hts.sort((a, b) => a - b);
+  const bandH = hts[hts.length >> 1];
+  const S = cw; // 商品画像は正方形
+  // バッジの文字の中心から画像の下端まで：その下で列が背景だけになる所（白背景の写真は早めに背景になるので、多い方を採る）
+  const ds = [];
+  for (const b of all) {
+    const { img, c } = b, mask = masks[imgs.indexOf(img)], w = img.width;
+    const ix0 = c.x0 + Math.round(cw * 0.05), ix1 = c.x1 - Math.round(cw * 0.05);
+    for (let y = Math.round(b.bottom); y < Math.min(img.height, b.yc + cw * 0.3); y++) {
+      let on = 0; for (let x = ix0; x < ix1; x += 2) on += mask[y * w + x];
+      if (on / ((ix1 - ix0) / 2) < 0.02) { ds.push(y - b.yc); break; }
+    }
+  }
+  ds.sort((a, b) => a - b);
+  const gb = ds.length ? ds[Math.min(ds.length - 1, Math.floor(ds.length * 0.85))] : bandH * 1.5;
+  const nameH = Py - S - Math.max(2, cw * 0.01);
+  return {
+    mode: 'badge', cols, colCount: cols.length, w: imgs[0].width, h: imgs[0].height, bg,
+    x0: cols[0].x0, x1: cols[0].x1, H: S, P: Py, gb: Math.round(gb), bandH, nameH: nameH > cw * 0.06 ? Math.round(nameH) : 0,
+    top, bottom, layoutGuessed: false, samples: all.length,
+  };
+}
+
+// 縦の推定だけ（列が分かっている時）
+function gridRows(imgs, bg, masks, cols, w) {
+  const allRuns = [], perCol = [];
+  for (let mi = 0; mi < masks.length; mi++) {
+    for (const c of cols) {
+      const bw = c.x1 - c.x0, ix0 = c.x0 + Math.round(bw * 0.08), ix1 = c.x1 - Math.round(bw * 0.08);
+      const rs = runs(rowProfile(masks[mi], w, imgs[mi].height, ix0, ix1), 0.06).filter(r => r.h > bw * 0.6 && r.h < bw * 1.6 && !r.touchesBottom);
+      perCol.push(rs); allRuns.push(...rs);
+    }
+  }
+  if (!allRuns.length) return null;
+  const H = modeHeight(allRuns);
+  const diffs = [];
+  for (const rs of perCol) {
+    const ok = rs.filter(r => Math.abs(r.h - H) <= H * 0.1).sort((a, b) => a.top - b.top);
+    for (let i = 1; i < ok.length; i++) { const d = ok[i].top - ok[i - 1].top; if (d >= H && d <= H * 2.2) diffs.push(d); }
+  }
+  diffs.sort((a, b) => a - b);
+  const P = diffs.length ? diffs[diffs.length >> 1] : Math.round(H * 1.35);
+  const c0 = cols[0];
+  return {
+    mode: 'grid', cols: cols.map(c => ({ x0: c.x0, x1: c.x1 })), colCount: cols.length,
+    w, h: imgs[0].height, bg, x0: c0.x0, x1: c0.x1, H, P, bottom: staticBottom(imgs), layoutGuessed: false, samples: allRuns.length,
+  };
+}
+
+// 複数フレームからレイアウトを推定する（価格バッジのグリッド／グリッド／リスト表示）
+export function calibrate(imgs, opts) {
   if (!imgs.length) throw new Error('レイアウト推定用のフレームがありません。');
   const bg = bgColor(imgs[Math.floor(imgs.length / 2)]);
   const masks = imgs.map(img => contentMask(img, bg));
   const grid = calibrateGrid(imgs, bg, masks);
+  const pc = periodicColumns(imgs, masks);
+  // 価格バッジ（画像に重なった ¥ の札）はメルカリの表示。他のフリマの SOLD の帯などを札と間違えないよう、メルカリの時だけ
+  for (const cols of (opts && opts.priceBadge) ? [pc && pc.cols, grid && grid.cols] : []) {
+    if (!cols) continue;
+    const badge = calibrateBadge(imgs, bg, masks, cols);
+    if (badge) return badge;
+  }
   if (grid) return grid;
+  if (pc) { const g2 = gridRows(imgs, bg, masks, pc.cols, imgs[0].width); if (g2) return g2; }
   return calibrateList(imgs);
 }
 
 // 1フレームから商品の位置を検出
 export function detectRows(img, L) {
+  if (L.mode === 'badge') return detectBadge(img, L);
   return L.mode === 'grid' ? detectGrid(img, L) : detectList(img, L);
+}
+
+// 価格バッジのグリッド：列ごとにバッジを探し、段をそろえ、カード1件ずつ（画像・バッジ・商品名の欄）に切り分ける
+function detectBadge(img, L) {
+  const { width: w, height: h } = img;
+  const bg = bgColor(img);
+  const mask = contentMask(img, bg);
+  const top = L.top || 0, bottom = Math.min(h, L.bottom || h);
+  const cw = L.H, tol = Math.max(4, cw * 0.04);
+  const found = L.cols.map(c => findBadges(img, c, top, bottom));
+  // 段（同じ高さのバッジ）にまとめる
+  const clusters = [];
+  found.forEach((bs, ci) => bs.forEach(b => {
+    let cl = clusters.find(k => Math.abs(k.yc - b.yc) <= tol);
+    if (!cl) { cl = { yc: b.yc, items: [] }; clusters.push(cl); }
+    cl.items.push({ ci, b });
+    cl.yc = cl.items.reduce((a, x) => a + x.b.yc, 0) / cl.items.length;
+  }));
+  clusters.sort((a, b) => a.yc - b.yc);
+  // 段の間隔に合わない段（バッジでない白い文字を拾った物）は、1列だけなら外す
+  if (clusters.length) {
+    const anchor = clusters.reduce((a, b) => (b.items.length > a.items.length ? b : a));
+    for (let i = clusters.length - 1; i >= 0; i--) {
+      const k = clusters[i]; if (k === anchor || k.items.length >= 2) continue;
+      const q = (k.yc - anchor.yc) / L.P, off = Math.abs(q - Math.round(q)) * L.P;
+      if (off > tol * 1.5) clusters.splice(i, 1);
+    }
+    // 段の間が空いていれば（全部の列でバッジが見えなかった段）、間隔から補う
+    for (let i = clusters.length - 1; i > 0; i--) {
+      const d = clusters[i].yc - clusters[i - 1].yc, k = Math.round(d / L.P);
+      if (k >= 2 && k <= 6 && Math.abs(d - k * L.P) < L.P * 0.05 * k)
+        for (let j = k - 1; j >= 1; j--) clusters.splice(i, 0, { yc: clusters[i - 1].yc + (d * j) / k, items: [], gap: true });
+    }
+  }
+  const rows = [];
+  const hb = L.bandH;
+  for (const cl of clusters) {
+    const yc = cl.yc;
+    const imgBottom = Math.round(yc + L.gb);
+    const imgTop = imgBottom - L.H;
+    const nameBottom = imgBottom + L.nameH;
+    const need = L.nameH ? nameBottom : Math.round(yc + hb);
+    // バッジ（と商品名）が画面内に全部見えている物だけ。隠れている物は次の写真で拾う
+    if (yc - hb < top || need > bottom) continue;
+    L.cols.forEach((c, ci) => {
+      const hit = cl.items.find(x => x.ci === ci);
+      const bw = c.x1 - c.x0;
+      if (!hit) {
+        // 他の列にはバッジがある段：この列にも何か写っていれば（暗い写真で札が見えにくい等）商品とする
+        let on = 0, n = 0;
+        for (let y = Math.max(top, imgTop); y < imgBottom; y += 3) for (let x = c.x0; x < c.x1; x += 3) { on += mask[y * w + x]; n++; }
+        if (!n || on / n < 0.03) return;
+      }
+      const b = hit ? hit.b : { top: Math.round(yc - hb / 2), bottom: Math.round(yc + hb / 2), x0: c.x0, x1: c.x0 + Math.round(bw * 0.4) };
+      const vTop = Math.max(top, imgTop);
+      rows.push({
+        top: Math.round(yc), col: ci, inferred: !hit, clipped: imgTop < top,
+        thumb: { x: c.x0, y: vTop, w: bw, h: imgBottom - vTop },
+        row: { x: c.x0, y: vTop, w: bw, h: Math.max(imgBottom, nameBottom) - vTop },
+        // 価格バッジ：文字の帯の上下に札の余白を足す。右は文字の右端＋少し
+        badge: { x: c.x0, y: Math.round(b.top - hb * 0.45), w: Math.min(bw, Math.round(b.x1 - c.x0 + bw * 0.06)), h: Math.round(b.bottom - b.top + hb * 0.9) },
+        name: L.nameH ? { x: c.x0, y: imgBottom, w: bw, h: L.nameH } : null,
+        text: L.nameH ? { x: c.x0, y: imgBottom, w: bw, h: L.nameH } : null,
+      });
+    });
+  }
+  rows.sort((a, b) => a.top - b.top || a.col - b.col);
+  return { rows, bg };
 }
 
 // グリッド表示：列ごとに商品画像を探し、画像＋その下の文字（次の商品の手前まで）を1件とする

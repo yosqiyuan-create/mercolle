@@ -132,3 +132,85 @@ export function yen(v) {
   if (v === null || v === undefined || !Number.isFinite(v)) return '—';
   return '¥' + Math.round(v).toLocaleString('ja-JP');
 }
+
+// ---------- v1.10.0：価格は数字として厳密に読む・商品名の文字化けを見分ける ----------
+
+const YEN_HEAD = /^[¥￥Y半羊]+/;
+
+// 価格バッジの読み（「¥1,234」）を数字として取り出す。¥・数字・カンマ以外が混ざっていたら ok=false（読み直す）
+export function strictPrice(text) {
+  const t0 = (text || '').normalize('NFKC').replace(/\s+/g, '').replace(/[，､、]/g, ',');
+  const yen = YEN_HEAD.test(t0);
+  const t = t0.replace(YEN_HEAD, '').replace(/[.,]$/, '');
+  if (!t) return { ok: false, value: null, yen, text: t0 };
+  // 3桁区切り（カンマを点と読み違えた物も可）
+  if (/^\d{1,3}([,.]\d{3})+$/.test(t)) return { ok: true, value: parseInt(t.replace(/[,.]/g, ''), 10), yen, text: t0 };
+  // 区切り無しの数字（1,000未満、またはカンマを読み落とした物）
+  if (/^\d{1,7}$/.test(t)) return { ok: true, value: parseInt(t, 10), yen, text: t0, noComma: t.length >= 4 };
+  return { ok: false, value: null, yen, text: t0 };
+}
+
+// あり得る値段か（フリマごとの下限・上限）
+export function plausiblePrice(v, rules) {
+  const lo = (rules && rules.minPrice) || 1, hi = (rules && rules.maxPrice) || 99999999;
+  return Number.isFinite(v) && v >= lo && v <= hi;
+}
+
+const BRANDS = /(CASIO|G-?SHOCK|BABY-?G|PRO ?TREK|OCEANUS|EDIFICE|SEIKO|CITIZEN|SONY|NIKE|ADIDAS|カシオ|[GＧ]ショック|ジーショック|ベビーG|セイコー|シチズン)/i;
+// 英数字の型番（例 GA-100CB、GLX-5600、DW-5600UE-1JF、GW-M5610U-1JF）
+const MODEL = /\b[A-Z]{1,5}-?[A-Z]{0,3}\d{2,5}[A-Z0-9]{0,6}(?:-[A-Z0-9]{1,6}){0,2}\b/g;
+
+export function modelTokens(s) {
+  return ((s || '').normalize('NFKC').toUpperCase().match(MODEL) || []).filter(t => /\d/.test(t) && /[A-Z]/.test(t));
+}
+export function hasBrand(s) { return BRANDS.test((s || '').normalize('NFKC')); }
+
+// 文字の種類（文字化けの判定用）
+function kind(ch) {
+  if (/[一-鿿㐀-䶿々〆]/.test(ch)) return 'K';
+  if (/[ぁ-ゖ]/.test(ch)) return 'H';
+  if (/[ァ-ヺー]/.test(ch)) return 'T';
+  if (/[A-Za-z]/.test(ch)) return 'A';
+  if (/[0-9]/.test(ch)) return 'D';
+  if (/[\-\/・【】()\[\]「」『』〔〕+&.,'!?！？%×]/.test(ch)) return 'P'; // 商品名によく出る記号
+  return 'X'; // それ以外の記号（| ~ ^ _ * = < > { } など）
+}
+
+// 商品名が文字化けしているか。{ garbled, why, score }
+// 記号の割合・1文字ごとに文字の種類が入れ替わる割合・意味の無い仮名の並びで判定し、型番やブランド名が読めていれば甘くする
+export function garbleCheck(name) {
+  const s = (name || '').normalize('NFKC').replace(/\s+/g, ' ').trim();
+  const t = s.replace(/\s/g, '');
+  if (t.length < 2) return { garbled: false, empty: true, why: '空', score: 0 };
+  const ks = [...t].map(kind);
+  const n = ks.length;
+  const sym = ks.filter(k => k === 'X').length / n;
+  let sw = 0; for (let i = 1; i < n; i++) if (ks[i] !== ks[i - 1] && !(ks[i] === 'D' && ks[i - 1] === 'A') && !(ks[i] === 'A' && ks[i - 1] === 'D') && ks[i] !== 'P' && ks[i - 1] !== 'P') sw++;
+  const switchRate = sw / Math.max(1, n - 1);
+  const hira = ks.filter(k => k === 'H').length / n;
+  // 同じ仮名・同じ字が続く（ミミミ、ででで）
+  const repeats = (t.match(/([ぁ-ゖァ-ヺ一-鿿])\1/g) || []).length;
+  // 1文字だけの断片が多い（空白で区切った語のうち1文字の物）
+  const words = s.split(' ').filter(Boolean);
+  const single = words.filter(w => w.length === 1 && !/[0-9A-Za-z]/.test(w)).length / Math.max(1, words.length);
+  const known = modelTokens(s).length > 0 || hasBrand(s);
+  // ひらがなと英数字が空白なしで接している（「ぴのG」「にに-M」）
+  let adjHL = 0; for (let i = 1; i < n; i++) { const a = ks[i - 1], b = ks[i]; if ((a === 'H' && (b === 'A' || b === 'D')) || (b === 'H' && (a === 'A' || a === 'D'))) adjHL++; }
+  // カタカナ・英字に挟まれた1文字だけの漢字（「カシオ人ショック」）
+  let isoK = 0; for (let i = 1; i < n - 1; i++) if (ks[i] === 'K' && ks[i - 1] !== 'K' && ks[i + 1] !== 'K' && /[TAD]/.test(ks[i - 1]) && /[TAD]/.test(ks[i + 1])) isoK++;
+  // 大文字と小文字が入り混じった英字（「VECEmOmIIE」「CQnnmpPP」）
+  const mixCase = (s.match(/[A-Za-z]{3,}/g) || []).filter(w => /[a-z][A-Z]|[A-Z]{2}[a-z]/.test(w)).length;
+  const per10 = 10 / Math.max(10, n);
+  let score = sym * 3 + Math.max(0, switchRate - 0.25) * 2.5 + Math.max(0, hira - 0.3) * 1.5 + repeats * 0.15 + single * 0.8
+    + (adjHL * 0.5 + isoK * 0.4 + mixCase * 0.5) * per10 * 1.5;
+  if (known) score -= 0.3;
+  const why = [];
+  if (sym > 0.12) why.push('記号が多い');
+  if (switchRate > 0.45) why.push('文字の種類がばらばら');
+  if (hira > 0.4) why.push('意味の無い仮名');
+  if (repeats >= 2) why.push('同じ字の繰り返し');
+  if (single > 0.4) why.push('1文字の断片');
+  if (adjHL + isoK + mixCase >= 2) why.push('あり得ない文字の並び');
+  const garbled = score >= 0.6 || adjHL + isoK + mixCase >= 3;
+  return { garbled, why: why.join('・') || (garbled ? '読めない' : ''), score: Math.round(score * 100) / 100, known };
+}

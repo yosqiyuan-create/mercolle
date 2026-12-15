@@ -310,7 +310,7 @@ async function runImport(input) {
     await saveDraft();
     $('busy').hidden = true;
     logToBusy(false);
-    log(`確認画面へ（商品 ${res.items.length}件・重複 ${res.dupes.length}件）`);
+    log(`確認画面へ（新規 ${res.items.length}件・重複 ${res.dupes.filter(d => d.reason !== 'garbled').length}件・文字化けで除外 ${res.dupes.filter(d => d.reason === 'garbled').length}件）`);
     if (!res.items.length) {
       const st = res.stats || {};
       const sizes = (st.sizes || []).map((z, i) => `${i + 1}${st.source === 'photo' ? '枚目' : ''}: ${z.w}×${z.h}${z.error ? '（' + z.error + '）' : ''}`).join('\n');
@@ -421,9 +421,11 @@ function renderStats() {
   const s = draft.stats || {};
   const n = draft.items.length;
   const dupN = draft.dupes.length;
+  const dupOnly = draft.dupes.filter(d => d.reason !== 'garbled').length;
   const same = draft.items.filter(i => sameMap.has(itemKey(i.name, i.price))).length;
-  $('reviewStats').innerHTML = `新規 <b>${n}</b>件・重複 <b>${dupN}</b>件${same ? `（うち保存済みと同じ品の可能性 ${same}件）` : ''}<br>${esc(PF.platformLabel(draft.platform))}${draft.label ? '・「' + esc(draft.label) + '」' : ''}・${s.frames || 0}${s.unit || 'フレーム'}`;
-  $('dupeSummary').textContent = `重複として除いた分（${dupN}件）`;
+  $('reviewStats').innerHTML = `新規 <b>${n}</b>件・重複 <b>${dupOnly}</b>件${dupN - dupOnly ? `・文字化けで除外 <b>${dupN - dupOnly}</b>件` : ''}${same ? `（うち保存済みと同じ品の可能性 ${same}件）` : ''}<br>${esc(PF.platformLabel(draft.platform))}${draft.label ? '・「' + esc(draft.label) + '」' : ''}・${s.frames || 0}${s.unit || 'フレーム'}`;
+  const garN = draft.dupes.filter(d => d.reason === 'garbled').length;
+  $('dupeSummary').textContent = `重複・文字化けとして除いた分（重複 ${dupN - garN}件・文字化け ${garN}件）`;
   $('reviewSave').textContent = `確認して保存する（${n}件）`;
   $('reviewSave').disabled = n === 0;
 }
@@ -533,6 +535,10 @@ function renderDupes() {
   const list = [...draft.dupes].sort((a, b) => b.dist - a.dist);
   $('dupeList').innerHTML = list.length ? list.slice(0, 300).map(d => {
     const of = byId.get(d.of);
+    if (d.reason === 'garbled') return `<div class="dupe" data-id="${d.id}">
+      <div><div class="hint">${esc(d.where || '')}・商品名が文字化け${d.why ? '（' + esc(d.why) + '）' : ''}</div><img loading="lazy" src="${blobURL(d.id, d.blob)}" alt=""></div>
+      <div><button class="btn small" data-act="restore">商品として戻す</button></div>
+    </div>`;
     return `<div class="dupe" data-id="${d.id}">
       <div><div class="hint">${esc(d.where || '')}${d.sameText ? '・商品名と価格も同じ' : ''}</div><img loading="lazy" src="${blobURL(d.id, d.blob)}" alt=""></div>
       <div><div class="hint">同じと判定${of ? '' : '（削除済み）'}</div>${of ? `<img loading="lazy" src="${blobURL(of.id, of.blob)}" alt="">` : ''}
