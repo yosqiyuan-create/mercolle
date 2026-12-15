@@ -1,5 +1,5 @@
 // 端末内の文字認識（tesseract.js + 同梱の日本語データ）。外部サーバーや有料 API は使わない。
-import { parseLines, priceFromText, strictPrice, plausiblePrice, modelTokens, garbleCheck } from './parse.js';
+import { parseLines, priceFromText, plausiblePrice, modelTokens, garbleCheck } from './parse.js';
 
 let workerP = null;
 
@@ -222,8 +222,6 @@ export function prepGray(src, box, scale) {
   return c;
 }
 
-// 読んだ文字列の幅の見積もり（文字の高さを1として）。数字は約0.6、カンマは約0.3
-function widthEst(t) { let v = 0; for (const ch of t || '') v += ch === ',' || ch === '.' ? 0.3 : ch === '¥' || ch === 'Y' ? 0.55 : /\d/.test(ch) ? 0.62 : 0.6; return v; }
 
 async function ocr(w, img, psm, whitelist) {
   await w.setParameters({ tessedit_pageseg_mode: String(psm), tessedit_char_whitelist: whitelist || '' });
@@ -231,9 +229,10 @@ async function ocr(w, img, psm, whitelist) {
   return r.data;
 }
 
-// 価格バッジの文字だけを黒、それ以外を白にした画像（元の解像度で判定してから拡大）。
-// 返り値 { full: ¥を含む全体, cut: 先頭の文字（¥）を外した物, glyphH }。文字が見つからなければ null
-export function prepBadge(src, box, scale, whiteMin) {
+// 価格バッジの白い文字を、文字の塊（つながった画素）ごとに分ける。
+// 左端の塊（重なる物も含む）は「¥」として外し、残りを「数字」（背の高い塊）と「カンマ」（低い所の小さな塊）に分ける。
+// 返り値 { yen, digits:[塊], commas:[塊], H, layoutOk, render(塊の一覧, 倍率) } 。文字が見つからなければ null
+export function badgeGlyphs(src, box, whiteMin) {
   const ctx = src.getContext('2d', { willReadFrequently: true });
   const { data } = ctx.getImageData(box.x, box.y, box.w, box.h);
   const W = box.w, H = box.h, n = W * H;
@@ -247,101 +246,131 @@ export function prepBadge(src, box, scale, whiteMin) {
   const rad = Math.max(3, Math.round(H * 0.35));
   const near = (x, y, dx, dy) => { for (let k = 1; k <= rad; k++) { const xx = x + dx * k, yy = y + dy * k; if (xx < 0 || yy < 0 || xx >= W || yy >= H) return false; if (dark[yy * W + xx]) return true; } return false; };
   const ink = new Uint8Array(n);
-  let x0 = W, y0 = H, x1 = -1, y1 = -1;
   for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
     const p = y * W + x;
-    if (white[p] && ((near(x, y, -1, 0) && near(x, y, 1, 0)) || (near(x, y, 0, -1) && near(x, y, 0, 1)))) {
-      ink[p] = 1; if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
-    }
+    if (white[p] && ((near(x, y, -1, 0) && near(x, y, 1, 0)) || (near(x, y, 0, -1) && near(x, y, 0, 1)))) ink[p] = 1;
   }
-  if (x1 - x0 < 6 || y1 - y0 < 4) return null;
-  // 列ごとの文字の量 → 先頭の文字（¥）の右端
-  const colInk = new Uint16Array(W);
-  for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) if (ink[y * W + x]) colInk[x]++;
-  // 文字の塊（空き列で区切る）
-  // 薄いつながり（1〜2画素）は切れ目とみなす
-  const thin = Math.max(1, Math.round((y1 - y0 + 1) * 0.08));
-  const on = x => colInk[x] > thin;
-  const runs = [];
-  for (let x = x0; x <= x1;) { if (!on(x)) { x++; continue; } const st = x; while (x <= x1 && on(x)) x++; runs.push([st, x]); }
-  let firstEnd = runs.length ? runs[0][1] : x1 + 1;
-  // ¥ と次の数字がくっついている時（塊が数字より明らかに太い）は、塊の中の一番細い所で切る
-  if (runs.length >= 2) {
-    const ws = runs.slice(1).map(r => r[1] - r[0]).filter(v => v > 2).sort((a, b) => a - b);
-    const mw = ws.length ? ws[ws.length >> 1] : 0;
-    const [fs, fe] = runs[0];
-    if (mw && fe - fs > mw * 1.45) {
-      let best = -1, bv = 1e9;
-      for (let x = Math.round(fs + (fe - fs) * 0.3); x <= Math.round(fs + (fe - fs) * 0.75); x++) if (colInk[x] < bv) { bv = colInk[x]; best = x; }
-      if (best > 0) firstEnd = best;
+  // つながった塊（8方向）
+  const lab = new Int32Array(n).fill(-1);
+  let comps = [];
+  const stack = [];
+  for (let p0 = 0; p0 < n; p0++) {
+    if (!ink[p0] || lab[p0] >= 0) continue;
+    const id = comps.length, c = { x0: W, y0: H, x1: -1, y1: -1, px: [] };
+    lab[p0] = id; stack.push(p0);
+    while (stack.length) {
+      const p = stack.pop(), x = p % W, y = (p / W) | 0;
+      c.px.push(p);
+      if (x < c.x0) c.x0 = x; if (x > c.x1) c.x1 = x; if (y < c.y0) c.y0 = y; if (y > c.y1) c.y1 = y;
+      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+        const xx = x + dx, yy = y + dy;
+        if (xx < 0 || yy < 0 || xx >= W || yy >= H) continue;
+        const q = yy * W + xx;
+        if (ink[q] && lab[q] < 0) { lab[q] = id; stack.push(q); }
+      }
     }
+    comps.push(c);
   }
-  const render = (cx0) => {
-    const sw = x1 - cx0 + 1, sh = y1 - y0 + 1, pad = Math.max(14, Math.round(sh * scale * 0.5));
+  comps = comps.filter(c => c.px.length >= 4);
+  if (comps.length < 2) return null;
+  comps.sort((a, b) => a.x0 - b.x0);
+  // x がほとんど重なる塊はまとめる（¥ の横棒が離れた時など）
+  const merged = [];
+  for (const c of comps) {
+    const m = merged.find(o => Math.min(o.x1, c.x1) - Math.max(o.x0, c.x0) + 1 >= Math.min(o.x1 - o.x0, c.x1 - c.x0) * 0.6);
+    if (m) { m.x0 = Math.min(m.x0, c.x0); m.x1 = Math.max(m.x1, c.x1); m.y0 = Math.min(m.y0, c.y0); m.y1 = Math.max(m.y1, c.y1); m.px = m.px.concat(c.px); }
+    else merged.push({ ...c });
+  }
+  merged.sort((a, b) => a.x0 - b.x0);
+  const Hmax = Math.max(...merged.map(c => c.y1 - c.y0 + 1));
+  const base = Math.max(...merged.map(c => c.y1));
+  const tall = c => c.y1 - c.y0 + 1 >= Hmax * 0.6;
+  // 先頭は ¥。数字より明らかに太い時は ¥ と次の数字がくっついている：一番細い列で切る
+  let yen = merged.shift();
+  const ws = merged.filter(tall).map(c => c.x1 - c.x0 + 1).sort((a, b) => a - b);
+  const mw = ws.length ? ws[ws.length >> 1] : 0;
+  if (mw && yen.x1 - yen.x0 + 1 > mw * 1.6) {
+    const colInk = new Map();
+    for (const p of yen.px) { const x = p % W; colInk.set(x, (colInk.get(x) || 0) + 1); }
+    let cut = -1, bv = 1e9;
+    for (let x = Math.round(yen.x0 + (yen.x1 - yen.x0) * 0.3); x <= Math.round(yen.x0 + (yen.x1 - yen.x0) * 0.7); x++) { const v = colInk.get(x) || 0; if (v < bv) { bv = v; cut = x; } }
+    const left = yen.px.filter(p => p % W < cut), right = yen.px.filter(p => p % W > cut);
+    const bb = px => { let x0 = W, y0 = H, x1 = -1, y1 = -1; for (const p of px) { const x = p % W, y = (p / W) | 0; if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; } return { x0, y0, x1, y1, px }; };
+    yen = bb(left);
+    if (right.length) merged.unshift(bb(right));
+  }
+  const digits = [], commas = [];
+  for (const c of merged) {
+    const h = c.y1 - c.y0 + 1;
+    if (tall(c)) digits.push(c);
+    else if (h <= Hmax * 0.55 && c.y1 >= base - Hmax * 0.25) commas.push(c);
+    else digits.push(c); // 判断できない塊は数字として数える（読みの桁数で確かめる）
+  }
+  // 太すぎる塊は数字2つ以上がくっついた物
+  const dws = digits.map(c => c.x1 - c.x0 + 1).sort((a, b) => a - b);
+  const dmw = dws.length ? dws[dws.length >> 1] : 1;
+  const expect = digits.reduce((a, c) => a + Math.max(1, Math.round((c.x1 - c.x0 + 1) / dmw)), 0);
+  // カンマの位置：右から3桁ごと
+  let layoutOk = true;
+  const after = commas.map(cm => digits.filter(d => d.x0 > cm.x1).reduce((a, c) => a + Math.max(1, Math.round((c.x1 - c.x0 + 1) / dmw)), 0)).sort((a, b) => a - b);
+  after.forEach((k, i) => { if (k !== 3 * (i + 1)) layoutOk = false; });
+  const lead = expect - 3 * commas.length;
+  if (lead < 1 || lead > 3) layoutOk = false;
+  if (!commas.length && expect > 3) layoutOk = false;
+  const render = (list, scale) => {
+    let x0 = W, y0 = H, x1 = -1, y1 = -1;
+    for (const c of list) { x0 = Math.min(x0, c.x0); x1 = Math.max(x1, c.x1); y0 = Math.min(y0, c.y0); y1 = Math.max(y1, c.y1); }
+    y0 = Math.min(y0, base - Hmax + 1); y1 = Math.max(y1, base);
+    const sw = x1 - x0 + 1, sh = y1 - y0 + 1;
     const t = document.createElement('canvas'); t.width = sw; t.height = sh;
     const tctx = t.getContext('2d'); const id = tctx.createImageData(sw, sh);
-    for (let yy = 0; yy < sh; yy++) for (let xx = 0; xx < sw; xx++) { const v = ink[(y0 + yy) * W + cx0 + xx] ? 0 : 255; const j = (yy * sw + xx) * 4; id.data[j] = id.data[j + 1] = id.data[j + 2] = v; id.data[j + 3] = 255; }
+    id.data.fill(255);
+    for (const c of list) for (const p of c.px) { const x = p % W - x0, y = ((p / W) | 0) - y0; const j = (y * sw + x) * 4; id.data[j] = id.data[j + 1] = id.data[j + 2] = 0; }
     tctx.putImageData(id, 0, 0);
+    const pad = Math.max(14, Math.round(sh * scale * 0.5));
     const o = document.createElement('canvas'); o.width = Math.round(sw * scale) + pad * 2; o.height = Math.round(sh * scale) + pad * 2;
     const octx = o.getContext('2d'); octx.fillStyle = '#fff'; octx.fillRect(0, 0, o.width, o.height);
     octx.imageSmoothingEnabled = true; octx.imageSmoothingQuality = 'high';
     octx.drawImage(t, 0, 0, sw, sh, pad, pad, Math.round(sw * scale), Math.round(sh * scale));
     return o;
   };
-  let cutStart = firstEnd; while (cutStart <= x1 && !on(cutStart)) cutStart++;
-  // 切れ目の列に残った薄い文字は消す
-  for (let x = firstEnd; x < cutStart; x++) for (let y = y0; y <= y1; y++) ink[y * W + x] = 0;
-  if (cutStart === firstEnd && firstEnd <= x1) for (let y = y0; y <= y1; y++) ink[y * W + firstEnd] = 0;
-  const hasCut = cutStart <= x1 && cutStart - x0 < (x1 - x0) * 0.4;
-  return { full: render(x0), cut: hasCut ? render(cutStart) : null, glyphH: y1 - y0 + 1, fullW: x1 - x0 + 1, cutW: x1 - cutStart + 1 };
+  return { yen, digits, commas, H: Hmax, expect, layoutOk, render };
 }
 
-// 価格バッジ（暗い札の上の白い「¥1,234」）を読む。バッジは必ず「¥」で始まるので、先頭の文字を外した数字だけの読みを本命にし、
-// 全体の読み（¥付き）と食い違わないかを確かめる。食い違えば白の基準を変えて読み直し、それでもだめなら「価格を要確認」
-// 返り値 status: 'ok' 読めた／'unreadable' 数字として読めない／'implausible' あり得ない値段
+// 価格バッジを読む（v1.10.2）。¥ の塊を外し、カンマの塊も消して、数字だけ（0〜9 に制限）を読む。
+//  1回目：数字を1行として読む。2回目：倍率と読み方を変えてもう一度。
+//  2回の読みが一致し、桁数が数字の塊の数と合い、カンマが右から3桁ごとにある時だけ採用。そうでなければ白の基準を変えて読み直し、だめなら「価格を要確認」
+// 返り値 status: 'ok'／'unreadable' 数字として読めない／'mismatch' 2回の読みが違う／'implausible' あり得ない値段
 export async function readBadgePrice(src, badgeBox, rules, onStatus) {
   const w = await getWorker(onStatus);
   const b = fitBox(src, badgeBox);
   const tries = [];
-  let found = null, fallback = null;
+  let found = null, firstRead = null, mism = null;
   for (const whiteMin of [175, 145, 205]) {
-    const g0 = prepBadge(src, b, 1, whiteMin);
-    if (!g0) { tries.push(`白${whiteMin}:文字なし`); continue; }
-    // 文字の高さが 50〜60px 程度になるよう 2〜3倍に拡大
-    const scale = Math.max(2, Math.min(3, 56 / Math.max(1, g0.glyphH)));
-    const g = scale === 1 ? g0 : prepBadge(src, b, scale, whiteMin);
-    const a = await ocr(w, g.full, 7, '¥0123456789,');
-    const pa = strictPrice(a.text);
-    let pc = { ok: false }, c = null;
-    if (g.cut) { c = await ocr(w, g.cut, 7, '0123456789,'); pc = strictPrice(c.text); }
-    const at = (pa.text || ''), ct = c ? (strictPrice(c.text).text || '') : '';
-    tries.push(`白${whiteMin}:${at}／¥抜き:${ct || '-'}`);
-    const commaOk = v => v.ok && !v.noComma;
-    // 読んだ文字数が、文字の幅と合うか（1文字読み落とすと幅が足りなくなる）。1.0 前後なら合っている
-    const fitCut = widthEst(ct) * g.glyphH / g.cutW;
-    const fitYen = widthEst('¥' + at.replace(/^[¥Y]/, '')) * g.glyphH / g.fullW;
-    const fitRaw = widthEst(at) * g.glyphH / g.fullW;
-    const good = f => f >= 0.78 && f <= 1.25;
-    // ① ¥を外した数字だけの読みが、幅とも合う
-    if (commaOk(pc) && !pc.yen && good(fitCut)) { found = { value: pc.value, conf: c.confidence }; break; }
-    if (commaOk(pa)) {
-      // ② 全体の読み：¥付き、または ¥を読み落とした物として幅が合う
-      if ((pa.yen || Math.abs(fitYen - 1) <= Math.abs(fitRaw - 1)) && good(fitYen)) { found = { value: pa.value, conf: a.confidence }; break; }
-      // ③ ¥を数字に読み違えた（¥無しで幅が合う）：先頭の1文字を外す
-      if (!pa.yen && good(fitRaw)) { const v = strictPrice(at.slice(1)); if (commaOk(v)) { found = { value: v.value, conf: Math.min(60, a.confidence) }; break; } }
+    const g = badgeGlyphs(src, b, whiteMin);
+    if (!g || !g.digits.length) { tries.push(`白${whiteMin}:文字なし`); continue; }
+    const scale = Math.max(2, Math.min(3, 56 / Math.max(1, g.H)));
+    await w.setParameters({ tessedit_pageseg_mode: '7', tessedit_char_whitelist: '0123456789' });
+    const r1 = ((await w.recognize(g.render(g.digits, scale))).data.text || '').replace(/\s+/g, '');
+    // 2回目：倍率を変え、別の読み方（1行そのまま）で
+    let r2 = '';
+    for (const [psm, sc] of [['13', scale >= 3 ? 2 : 4], ['7', scale + 1], ['13', scale + 1.5]]) {
+      await w.setParameters({ tessedit_pageseg_mode: psm, tessedit_char_whitelist: '0123456789' });
+      r2 = ((await w.recognize(g.render(g.digits, sc))).data.text || '').replace(/\s+/g, '');
+      if (r2 === r1) break;
     }
-    // 決め手が無い時の候補（「価格を要確認」で出す）：幅が一番合う読み。カンマを読み落とした物はカンマ込みの幅で比べる
-    const withComma = v => v.value >= 1000 ? v.value.toLocaleString('en-US') : String(v.value);
-    const cands = [];
-    if (pc.ok && !pc.yen) cands.push({ value: pc.value, d: Math.abs(widthEst(withComma(pc)) * g.glyphH / g.cutW - 1) });
-    if (pa.ok) cands.push({ value: pa.value, d: Math.abs(widthEst('¥' + withComma(pa)) * g.glyphH / g.fullW - 1) });
-    for (const cd of cands) if (cd.d <= 0.3 && (!fallback || cd.d < fallback.d)) fallback = { value: cd.value, conf: 30, d: cd.d };
+    const withCommas = t => t.replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+    tries.push(`白${whiteMin}:読み1「${r1}」読み2「${r2}」桁${g.expect}${g.commas.length ? '・カンマ' + g.commas.length : ''}${g.layoutOk ? '' : '・カンマ位置おかしい'}`);
+    if (firstRead === null) firstRead = r1;
+    const okDigits = t => /^\d+$/.test(t) && t.length === g.expect && !/^0/.test(t);
+    if (okDigits(r1) && r1 === r2 && g.layoutOk) { found = { value: parseInt(r1, 10), text: withCommas(r1) }; break; }
+    if (okDigits(r1) && okDigits(r2) && r1 !== r2 && !mism) mism = `${withCommas(r1)}／${withCommas(r2)}`;
   }
   await w.setParameters({ tessedit_pageseg_mode: '6', tessedit_char_whitelist: '' });
-  if (!found && fallback) found = { ...fallback, unsure: true };
-  if (!found) return { price: null, status: 'unreadable', conf: 0, raw: tries.join(' / ') };
-  if (!plausiblePrice(found.value, rules)) return { price: null, status: 'implausible', read: found.value, conf: 0, raw: tries.join(' / ') };
-  return { price: found.value, status: found.unsure ? 'unsure' : 'ok', conf: found.conf, raw: tries.join(' / ') };
+  const raw = tries.join(' / ');
+  if (!found) return { price: null, status: mism ? 'mismatch' : 'unreadable', conf: 0, first: firstRead, raw };
+  if (!plausiblePrice(found.value, rules)) return { price: null, status: 'implausible', read: found.value, conf: 0, first: firstRead, raw };
+  return { price: found.value, status: 'ok', conf: 90, first: firstRead, raw };
 }
 
 // 商品名の欄（画像の下の文字）。文字のある行だけに詰める
@@ -418,7 +447,7 @@ export async function readCard(src, badgeBox, nameBox, rules, onStatus) {
   return {
     name: n.name, rawName: n.rawName || '', nameStatus: n.status, nameWhy: n.why || '',
     price: p.price, priceStatus: p.status, priceRead: p.read, priceConf: p.conf,
-    priceMismatch: p.status !== 'ok',
+    priceMismatch: p.status !== 'ok', priceFirst: p.first,
     raw: (n.raw ? n.raw + '\n' : '') + '[価格] ' + p.raw,
   };
 }

@@ -250,17 +250,19 @@ async function importFrom(src, opts) {
         throw new Error(`文字認識でエラーが発生しました（${done}件目）: ${e && e.stack ? e.stack : e}`);
       }
       results.set(i, res);
-      const priceTxt = res.price !== null ? '¥' + res.price.toLocaleString() : res.priceStatus === 'implausible' ? `（あり得ない値段 ${res.priceRead}）` : '（値段が読めない）';
+      const first = res.priceFirst !== undefined && res.priceFirst !== null ? `（最初の読み「${res.priceFirst}」）` : '';
+      const priceTxt = (res.price !== null ? '¥' + res.price.toLocaleString() : res.priceStatus === 'implausible' ? `除外（あり得ない値段 ${res.priceRead}）` : res.priceStatus === 'mismatch' ? '価格を要確認（2回の読みが違う）' : '価格を要確認（値段が読めない）') + first;
       if (res.nameStatus === 'garbled') onLog(`${done}/${uniq.length}: 除外（商品名が文字化け: ${res.nameWhy || '読めない'}）「${(res.rawName || '').slice(0, 30)}」 ${priceTxt}`);
       else onLog(`${done}/${uniq.length}: ${res.name || (res.nameStatus === 'none' ? '（商品名の欄なし）' : '（商品名なし）')} ${priceTxt}${res.priceStatus === 'unsure' ? '（要確認）' : ''}`);
     }
     const items = [];
-    const why = { noPrice: 0, garbled: 0, implausible: 0 };
+    const why = { noPrice: 0, mismatch: 0, garbled: 0, implausible: 0 };
+    const exclude = (u, it, reason, text, pf) => dupes.push({ id: u.id, of: null, reason, why: text, dist: 1e6, t: u.t, top: 0, blob: u.blob, row: { w: maxWidth }, sold: it.sold, thumbHash: u.thumbHash, textHash: u.textHash, item: it });
     for (let i = 0; i < uniq.length; i++) {
       const u = uniq[i], res = results.get(i);
       const pf = perFrame[u.first];
       if (res.priceStatus === 'unreadable') { why.noPrice++; pf.noPrice = (pf.noPrice || 0) + 1; }
-      if (res.priceStatus === 'implausible') { why.implausible++; pf.implausible = (pf.implausible || 0) + 1; }
+      if (res.priceStatus === 'mismatch') { why.mismatch++; pf.noPrice = (pf.noPrice || 0) + 1; }
       const it = {
         id: u.id,
         name: res.name,
@@ -279,10 +281,35 @@ async function importFrom(src, opts) {
       if (res.nameStatus === 'garbled') {
         // 文字化けした件は商品にしない。黙って消さず「除いた分」に理由付きで残す（戻せる）
         why.garbled++; pf.garbled = (pf.garbled || 0) + 1;
-        dupes.push({ id: u.id, of: null, reason: 'garbled', why: res.nameWhy, dist: 1e6, t: u.t, top: 0, blob: u.blob, row: { w: maxWidth }, sold: it.sold, thumbHash: u.thumbHash, textHash: u.textHash, item: { ...it, name: '' } });
+        exclude(u, { ...it, name: '' }, 'garbled', res.nameWhy);
+        continue;
+      }
+      if (res.priceStatus === 'implausible') {
+        // あり得ない値段（フリマの下限・上限の外）は商品にしない
+        why.implausible++; pf.implausible = (pf.implausible || 0) + 1;
+        exclude(u, it, 'implausible', `あり得ない値段 ¥${Number(res.priceRead).toLocaleString()}`);
         continue;
       }
       items.push(it);
+    }
+    // 同じ取り込みの価格の中央値と比べて、桁違い（10倍以上・20分の1以下）の物は「あり得ない値段」として除く
+    // （安い側は付属品・ベルトなど本当に安い物があるので幅を広めに）
+    {
+      const ps = items.map(i => i.price).filter(v => v !== null).sort((a, b) => a - b);
+      if (ps.length >= 5) {
+        const med = ps[ps.length >> 1];
+        for (let k = items.length - 1; k >= 0; k--) {
+          const it = items[k];
+          if (it.price === null || (it.price < med * 10 && it.price > med / 20)) continue;
+          const u = uniq.find(x => x.id === it.id);
+          why.implausible++;
+          if (u && perFrame[u.first]) perFrame[u.first].implausible = (perFrame[u.first].implausible || 0) + 1;
+          const text = `中央値 ¥${med.toLocaleString()} の${it.price > med ? '約' + Math.round(it.price / med) + '倍' : '約' + Math.round(med / it.price) + '分の1'}`;
+          onLog(`除外（あり得ない値段: ${it.name || '商品名なし'} ¥${it.price.toLocaleString()}・${text}）`);
+          exclude(u || { id: it.id, t: 0, blob: it.blob, thumbHash: it.thumbHash, textHash: it.textHash }, it, 'implausible', `あり得ない値段 ¥${it.price.toLocaleString()}（${text}）`);
+          items.splice(k, 1);
+        }
+      }
     }
     // 4) 商品名＋価格が同じで、商品画像もほぼ同じ物は同じ商品（写真の重なりの取りこぼし対策）。黙って消さず重複に回す
     const kept = [];
@@ -306,19 +333,19 @@ async function importFrom(src, opts) {
     }
     // 1枚ごとの結果（検出したカード・商品名が読めた・価格が読めた・文字化け・重複）
     const sameText = dupes.filter(d => d.sameText).length;
-    const realDupes = dupes.filter(d => d.reason !== 'garbled').length;
+    const realDupes = dupes.filter(d => !d.reason).length;
     onLog(`― 1枚ごとの結果（${src.kind === 'photo' ? '画像 ' + src.count + '枚' : '動画 ' + frames + 'フレーム'}）―`);
     for (let fi = 0; fi < src.count; fi++) {
       const f = perFrame[fi];
       if (!f) continue;
       if (f.skipped) { onLog(`${src.label(fi)}: 一覧の画面ではないので飛ばした`); continue; }
       if (src.kind !== 'photo' && !f.cards) continue;
-      onLog(`${src.label(fi)}: カード ${f.cards}件・新規 ${f.fresh}件・商品名 ${f.name || 0}件・価格 ${f.price || 0}件・文字化け ${f.garbled || 0}件・重複 ${f.dupes}件`);
+      onLog(`${src.label(fi)}: カード ${f.cards}件・新規 ${f.fresh}件・商品名 ${f.name || 0}件・価格 ${f.price || 0}件・価格要確認 ${f.noPrice || 0}件・文字化け ${f.garbled || 0}件・あり得ない値段 ${f.implausible || 0}件・重複 ${f.dupes}件`);
     }
     const nOk = kept.filter(i => i.name).length, pOk = kept.filter(i => i.price !== null).length;
-    onLog(`合計: カード ${perFrame.reduce((a, f) => a + (f ? f.cards : 0), 0)}件を検出 → 新規 ${kept.length}件・重複 ${realDupes}件・文字化けで除外 ${why.garbled}件`);
+    onLog(`合計: カード ${perFrame.reduce((a, f) => a + (f ? f.cards : 0), 0)}件を検出 → 新規 ${kept.length}件・重複 ${realDupes}件・文字化けで除外 ${why.garbled}件・あり得ない値段で除外 ${why.implausible}件`);
     if (kept.length) onLog(`読めた割合: 商品名 ${nOk}/${kept.length}件（${Math.round(nOk * 100 / kept.length)}%）・価格 ${pOk}/${kept.length}件（${Math.round(pOk * 100 / kept.length)}%）${L.mode === 'badge' && !L.nameH ? '（この画面には商品名が出ていません）' : ''}`);
-    onLog(`理由別: 値段が読めない ${why.noPrice}件／商品名が文字化け ${why.garbled}件／あり得ない値段 ${why.implausible}件／重複 ${realDupes}件${sameText ? '（うち商品名と価格が同じ ' + sameText + '件）' : ''}`);
+    onLog(`理由別: 値段が読めない ${why.noPrice}件／2回の読みが違う ${why.mismatch}件／商品名が文字化け ${why.garbled}件／あり得ない値段 ${why.implausible}件／重複 ${realDupes}件${sameText ? '（うち商品名と価格が同じ ' + sameText + '件）' : ''}`);
     onProgress({ phase: '完了', ratio: 1 });
     return {
       items: kept, dupes, debugBlob,
@@ -329,7 +356,7 @@ async function importFrom(src, opts) {
 
 // 重複・文字化けとして除いた出現を、別の商品として戻す（その場で文字認識する）
 export async function restoreDupe(d, rules) {
-  if (d.reason === 'garbled' && d.item) return { ...d.item, restored: true };
+  if (d.reason && d.item) return { ...d.item, restored: true };
   const scale = d.sameText ? 1 : Math.min(1, DUPE_W / d.row.w);
   let res;
   if (d.badgeBox) {
