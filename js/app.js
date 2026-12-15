@@ -272,10 +272,39 @@ $('videoInput').onchange = async () => {
 let cancelled = false;
 $('cancelBtn').onclick = () => { cancelled = true; $('busyPhase').textContent = 'キャンセル中…'; };
 
+// ---------- 時間の表示（撮影時間・取り込み時間） ----------
+function fmtDur(ms) {
+  const t = Math.max(0, Math.round(ms / 1000)), h = Math.floor(t / 3600), m = Math.floor((t % 3600) / 60), sec = t % 60;
+  return h ? `${h}時間${m}分${sec}秒` : m ? `${m}分${sec}秒` : `${sec}秒`;
+}
+function perMin(n, ms) { return ms > 0 ? (n / (ms / 60000)).toFixed(1) : '-'; }
+// 撮影時間：メルコレドロイドが window.__mercolleShotInfo に入れて渡す。無ければ写真の更新日時の最初〜最後から推定
+function shotTiming(input) {
+  const info = window.__mercolleShotInfo;
+  try { delete window.__mercolleShotInfo; } catch (_) { window.__mercolleShotInfo = undefined; }
+  if (input.kind !== 'photo') return null;
+  if (info && Number.isFinite(+info.ms || (info.endedAt - info.startedAt))) {
+    const ms = Number.isFinite(+info.ms) ? +info.ms : info.endedAt - info.startedAt;
+    return { count: +info.count || input.files.length, ms, startedAt: info.startedAt || null, endedAt: info.endedAt || null, stopped: !!info.stopped, from: 'droid' };
+  }
+  const ts = input.files.map(f => f.lastModified).filter(Number.isFinite);
+  if (ts.length < 2) return null;
+  const lo = Math.min(...ts), hi = Math.max(...ts);
+  if (hi - lo < 5000 || hi - lo > 6 * 3600000) return null; // 同時に作られた写真・別々の日に撮った写真などは出さない
+  return { count: input.files.length, ms: hi - lo, startedAt: lo, endedAt: hi, from: 'files' };
+}
+function shotLine(st) {
+  if (!st) return null;
+  return `撮影 ${st.count}枚 ${fmtDur(st.ms)}（${perMin(st.count, st.ms)}枚/分）${st.from === 'files' ? '（写真の時刻から）' : ''}${st.stopped ? '（途中で停止）' : ''}`;
+}
+
 async function runImport(input) {
   const pf = PF.platformById(currentPf);
   cancelled = false;
   const n = input.files.length;
+  const t0 = Date.now();
+  const shot = shotTiming(input);
+  let ocrMs = null;
   log(`取り込み開始（${input.kind === 'photo' ? '写真 ' + n + '枚' : '動画 ' + (input.files[0].name || '')}・${pf.short}${$('keyword').value.trim() ? '・「' + $('keyword').value.trim() + '」' : ''}）`);
   $('busy').hidden = false;
   logToBusy(true);
@@ -295,6 +324,7 @@ async function runImport(input) {
       },
     };
     const res = input.kind === 'photo' ? await importPhotos(input.files, common) : await importVideo(input.files[0], common);
+    ocrMs = Date.now() - t0;
     draft = {
       createdAt: new Date().toISOString(),
       label: $('keyword').value.trim(),
@@ -306,6 +336,7 @@ async function runImport(input) {
       debugBlob: res.debugBlob,
       stats: res.stats,
       restoredCount: 0,
+      timing: { count: n, shotMs: shot ? shot.ms : null, shotFrom: shot ? shot.from : null, ocrMs },
     };
     await saveDraft();
     $('busy').hidden = true;
@@ -323,6 +354,11 @@ async function runImport(input) {
     if (cancelled) { toast('取り込みをキャンセルしました'); log('キャンセルしました'); }
     else showError(e, '取り込み中のエラー');
   } finally {
+    // 最後に、撮影時間と取り込み（OCR）時間を分けて1行ずつ
+    const sl = shotLine(shot);
+    if (sl) log(sl);
+    const ms = ocrMs ?? (Date.now() - t0);
+    log(`取り込み ${input.kind === 'photo' ? n + '枚' : '動画'} OCR ${fmtDur(ms)}${input.kind === 'photo' ? '（' + perMin(n, ms) + '枚/分）' : ''}${ocrMs === null ? '（途中で終了）' : ''}`);
     log('終了');
     try { wake && wake.release(); } catch (_) {}
   }
@@ -417,13 +453,22 @@ function closeReview() {
   renderCaptures();
 }
 
+function timingHTML(d) {
+  const t = d.timing;
+  if (!t) return '';
+  const parts = [];
+  if (t.shotMs !== null && t.shotMs !== undefined) parts.push(`撮影 ${fmtDur(t.shotMs)}`);
+  if (t.ocrMs !== null && t.ocrMs !== undefined) parts.push(`OCR ${fmtDur(t.ocrMs)}`);
+  return parts.length ? '<br>' + parts.join('・') : '';
+}
+
 function renderStats() {
   const s = draft.stats || {};
   const n = draft.items.length;
   const dupN = draft.dupes.length;
   const dupOnly = draft.dupes.filter(d => d.reason !== 'garbled').length;
   const same = draft.items.filter(i => sameMap.has(itemKey(i.name, i.price))).length;
-  $('reviewStats').innerHTML = `新規 <b>${n}</b>件・重複 <b>${dupOnly}</b>件${dupN - dupOnly ? `・文字化けで除外 <b>${dupN - dupOnly}</b>件` : ''}${same ? `（うち保存済みと同じ品の可能性 ${same}件）` : ''}<br>${esc(PF.platformLabel(draft.platform))}${draft.label ? '・「' + esc(draft.label) + '」' : ''}・${s.frames || 0}${s.unit || 'フレーム'}`;
+  $('reviewStats').innerHTML = `新規 <b>${n}</b>件・重複 <b>${dupOnly}</b>件${dupN - dupOnly ? `・文字化けで除外 <b>${dupN - dupOnly}</b>件` : ''}${same ? `（うち保存済みと同じ品の可能性 ${same}件）` : ''}<br>${esc(PF.platformLabel(draft.platform))}${draft.label ? '・「' + esc(draft.label) + '」' : ''}・${s.frames || 0}${s.unit || 'フレーム'}${timingHTML(draft)}`;
   const garN = draft.dupes.filter(d => d.reason === 'garbled').length;
   $('dupeSummary').textContent = `重複・文字化けとして除いた分（重複 ${dupN - garN}件・文字化け ${garN}件）`;
   $('reviewSave').textContent = `確認して保存する（${n}件）`;
