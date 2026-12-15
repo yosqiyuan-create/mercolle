@@ -341,7 +341,7 @@ async function runImport(input) {
     await saveDraft();
     $('busy').hidden = true;
     logToBusy(false);
-    log(`確認画面へ（新規 ${res.items.length}件・重複 ${res.dupes.filter(d => !d.reason).length}件・文字化けで除外 ${res.dupes.filter(d => d.reason === 'garbled').length}件・あり得ない値段で除外 ${res.dupes.filter(d => d.reason === 'implausible').length}件）`);
+    log(`確認画面へ（新規 ${res.items.length}件・重複 ${res.dupes.filter(d => !d.reason).length}件・文字化けで除外 ${res.dupes.filter(d => d.reason === 'garbled').length}件・あり得ない値段で除外 ${res.dupes.filter(d => d.reason === 'implausible').length}件・価格を要確認で除外 ${res.dupes.filter(d => d.reason === 'price').length}件）`);
     if (!res.items.length) {
       const st = res.stats || {};
       const sizes = (st.sizes || []).map((z, i) => `${i + 1}${st.source === 'photo' ? '枚目' : ''}: ${z.w}×${z.h}${z.error ? '（' + z.error + '）' : ''}`).join('\n');
@@ -469,8 +469,8 @@ function renderStats() {
   const dupOnly = draft.dupes.filter(d => !d.reason).length;
   const same = draft.items.filter(i => sameMap.has(itemKey(i.name, i.price))).length;
   $('reviewStats').innerHTML = `新規 <b>${n}</b>件・重複 <b>${dupOnly}</b>件${dupN - dupOnly ? `・除外 <b>${dupN - dupOnly}</b>件` : ''}${same ? `（うち保存済みと同じ品の可能性 ${same}件）` : ''}<br>${esc(PF.platformLabel(draft.platform))}${draft.label ? '・「' + esc(draft.label) + '」' : ''}・${s.frames || 0}${s.unit || 'フレーム'}${timingHTML(draft)}`;
-  const garN = draft.dupes.filter(d => d.reason === 'garbled').length, impN = draft.dupes.filter(d => d.reason === 'implausible').length;
-  $('dupeSummary').textContent = `除いた分（重複 ${dupOnly}件・文字化け ${garN}件・あり得ない値段 ${impN}件）`;
+  const garN = draft.dupes.filter(d => d.reason === 'garbled').length, impN = draft.dupes.filter(d => d.reason === 'implausible').length, prN = draft.dupes.filter(d => d.reason === 'price').length;
+  $('dupeSummary').textContent = `除いた分（重複 ${dupOnly}件・文字化け ${garN}件・あり得ない値段 ${impN}件・価格を要確認 ${prN}件）`;
   $('reviewSave').textContent = `確認して保存する（${n}件）`;
   $('reviewSave').disabled = n === 0;
 }

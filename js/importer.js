@@ -250,8 +250,8 @@ async function importFrom(src, opts) {
         throw new Error(`文字認識でエラーが発生しました（${done}件目）: ${e && e.stack ? e.stack : e}`);
       }
       results.set(i, res);
-      const first = res.priceFirst !== undefined && res.priceFirst !== null ? `（最初の読み「${res.priceFirst}」）` : '';
-      const priceTxt = (res.price !== null ? '¥' + res.price.toLocaleString() : res.priceStatus === 'implausible' ? `除外（あり得ない値段 ${res.priceRead}）` : res.priceStatus === 'mismatch' ? '価格を要確認（2回の読みが違う）' : '価格を要確認（値段が読めない）') + first;
+      const first = res.priceTries ? `（読み: ${res.priceTries}）` : res.priceFirst !== undefined && res.priceFirst !== null ? `（最初の読み「${res.priceFirst}」）` : '';
+      const priceTxt = (res.price !== null ? '¥' + res.price.toLocaleString() : res.priceStatus === 'implausible' ? `除外（あり得ない値段 ${res.priceRead}）` : res.priceStatus === 'mismatch' ? `価格を要確認（読みが割れた ${res.priceMis || ''}）` : '価格を要確認（値段が読めない）') + first;
       if (res.nameStatus === 'garbled') onLog(`${done}/${uniq.length}: 除外（商品名が文字化け: ${res.nameWhy || '読めない'}）「${(res.rawName || '').slice(0, 30)}」 ${priceTxt}`);
       else onLog(`${done}/${uniq.length}: ${res.name || (res.nameStatus === 'none' ? '（商品名の欄なし）' : '（商品名なし）')} ${priceTxt}${res.priceStatus === 'unsure' ? '（要確認）' : ''}`);
     }
@@ -282,6 +282,11 @@ async function importFrom(src, opts) {
         // 文字化けした件は商品にしない。黙って消さず「除いた分」に理由付きで残す（戻せる）
         why.garbled++; pf.garbled = (pf.garbled || 0) + 1;
         exclude(u, { ...it, name: '' }, 'garbled', res.nameWhy);
+        continue;
+      }
+      if (L.mode === 'badge' && (res.priceStatus === 'mismatch' || res.priceStatus === 'unreadable')) {
+        // 価格バッジの読みが割れた・読めない物は商品にしない（間違った価格を入れるより弾く）。「除いた分」に残す（戻せる）
+        exclude(u, it, 'price', res.priceStatus === 'mismatch' ? `価格を要確認（読みが割れた: ${res.priceMis || ''}）` : '価格を要確認（値段が読めない）');
         continue;
       }
       if (res.priceStatus === 'implausible') {
@@ -343,9 +348,9 @@ async function importFrom(src, opts) {
       onLog(`${src.label(fi)}: カード ${f.cards}件・新規 ${f.fresh}件・商品名 ${f.name || 0}件・価格 ${f.price || 0}件・価格要確認 ${f.noPrice || 0}件・文字化け ${f.garbled || 0}件・あり得ない値段 ${f.implausible || 0}件・重複 ${f.dupes}件`);
     }
     const nOk = kept.filter(i => i.name).length, pOk = kept.filter(i => i.price !== null).length;
-    onLog(`合計: カード ${perFrame.reduce((a, f) => a + (f ? f.cards : 0), 0)}件を検出 → 新規 ${kept.length}件・重複 ${realDupes}件・文字化けで除外 ${why.garbled}件・あり得ない値段で除外 ${why.implausible}件`);
+    onLog(`合計: カード ${perFrame.reduce((a, f) => a + (f ? f.cards : 0), 0)}件を検出 → 新規 ${kept.length}件・重複 ${realDupes}件・除外 ${dupes.filter(d => d.reason).length}件（文字化け ${why.garbled}・あり得ない値段 ${why.implausible}・価格を要確認 ${why.noPrice + why.mismatch}）`);
     if (kept.length) onLog(`読めた割合: 商品名 ${nOk}/${kept.length}件（${Math.round(nOk * 100 / kept.length)}%）・価格 ${pOk}/${kept.length}件（${Math.round(pOk * 100 / kept.length)}%）${L.mode === 'badge' && !L.nameH ? '（この画面には商品名が出ていません）' : ''}`);
-    onLog(`理由別: 値段が読めない ${why.noPrice}件／2回の読みが違う ${why.mismatch}件／商品名が文字化け ${why.garbled}件／あり得ない値段 ${why.implausible}件／重複 ${realDupes}件${sameText ? '（うち商品名と価格が同じ ' + sameText + '件）' : ''}`);
+    onLog(`理由別: 値段が読めない ${why.noPrice}件／読みが割れた ${why.mismatch}件／商品名が文字化け ${why.garbled}件／あり得ない値段 ${why.implausible}件／重複 ${realDupes}件／除外 合計 ${dupes.filter(d => d.reason).length}件${sameText ? '（うち商品名と価格が同じ ' + sameText + '件）' : ''}`);
     onProgress({ phase: '完了', ratio: 1 });
     return {
       items: kept, dupes, debugBlob,

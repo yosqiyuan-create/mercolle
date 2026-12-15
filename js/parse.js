@@ -214,3 +214,23 @@ export function garbleCheck(name) {
   const garbled = score >= 0.6 || adjHL + isoK + mixCase >= 3;
   return { garbled, why: why.join('・') || (garbled ? '読めない' : ''), score: Math.round(score * 100) / 100, known };
 }
+
+// 商品名の頭に付いた意味の無い文字（例「ii二話CASIO …」）を落とす。
+// ブランド名・型番より前にある物のうち、空白や【】で区切られていない短い断片、または文字化けと判定される断片を消す
+export function stripHeadJunk(name) {
+  const s = (name || '').trim();
+  const re = new RegExp(BRANDS.source + '|\\b[A-Z]{1,5}-?[A-Z]{0,3}\\d{2,5}', 'i');
+  const m = s.normalize('NFKC').match(re);
+  if (!m || m.index === 0) return s;
+  // NFKC で長さが変わらない前提（変わる時は触らない）
+  if (s.normalize('NFKC').length !== s.length) return s;
+  const head = s.slice(0, m.index), rest = s.slice(m.index);
+  if (/[【】\[\]()（）]/.test(head)) return s; // 【美品】 などは残す
+  const h = head.trim();
+  if (!h) return rest;
+  // 空白で区切られていない（ブランド名にくっついた）断片は、6文字以下なら落とす
+  if (!/\s$/.test(head) && h.length <= 6) return rest;
+  // 区切られている断片は、文字化けと判定された時だけ落とす
+  if (garbleCheck(h).garbled || /^[a-z]{1,3}$|^[^\p{L}\p{N}]+$/u.test(h)) return rest;
+  return s;
+}
