@@ -43,7 +43,7 @@ function logToBusy(on) {
   (on ? $('logBusy') : $('logHome')).appendChild(box);
   box.scrollTop = box.scrollHeight;
 }
-$('logCopy').onclick = async () => {
+if ($('logCopy')) $('logCopy').onclick = async () => {
   const t = logLines.join('\n');
   try { await navigator.clipboard.writeText(t); toast('コピーしました'); }
   catch (_) {
@@ -256,13 +256,13 @@ $('keyword').addEventListener('keydown', ev => {
   if (ev.key === 'Enter' && !ev.isComposing) { ev.preventDefault(); $('keyword').blur(); $('openSearch').click(); }
 });
 
-$('pickPhotos').onclick = () => $('photoInput').click();
+if ($('pickPhotos')) $('pickPhotos').onclick = () => $('photoInput').click();
 $('photoInput').onchange = async () => {
   const fs = [...$('photoInput').files];
   $('photoInput').value = '';
   if (fs.length) await runImport({ kind: 'photo', files: fs });
 };
-$('pickVideo').onclick = () => $('videoInput').click();
+if ($('pickVideo')) $('pickVideo').onclick = () => $('videoInput').click();
 $('videoInput').onchange = async () => {
   const f = $('videoInput').files[0];
   $('videoInput').value = '';
@@ -368,6 +368,7 @@ async function renderCaptures() {
   const caps = await store.captures();
   // まだ取り込みが無い間は「作業の順番」を開いておく
   const el = $('captureList');
+  if (!el) return; // v1.11.0：取り込み履歴の欄は画面から外した
   if (!caps.length) { el.innerHTML = '<p class="hint">まだ取り込みはありません。</p>'; return; }
   el.innerHTML = caps.slice(0, 30).map(c => `
     <div class="cap" data-cap="${esc(c.id)}">
@@ -381,7 +382,7 @@ async function renderCaptures() {
 // ---------- 取り込みの破棄（その回を丸ごと） ----------
 
 let discardId = null;
-$('captureList').addEventListener('click', async ev => {
+$('captureList') && $('captureList').addEventListener('click', async ev => {
   const b = ev.target.closest('[data-discard]');
   if (!b) return;
   const c = (await store.captures()).find(x => x.id === b.dataset.discard);

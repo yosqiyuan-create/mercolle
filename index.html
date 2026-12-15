@@ -37,21 +37,12 @@
       <div id="pfButtons" class="pfrow" role="radiogroup" aria-label="フリマ"></div>
     </div>
 
-    <div class="card">
+    <!-- v1.11.0：写真・動画の取り込み、ログ、取り込み履歴は画面から外した。
+         メルコレドロイドの写真受け渡し（#photoInput に入れて change）用に、入力とログの受け皿だけ隠して残す -->
+    <div hidden>
       <input id="photoInput" type="file" accept="image/*" multiple hidden>
       <input id="videoInput" type="file" accept="video/*" hidden>
-      <button id="pickPhotos" class="btn primary block big">写真を選ぶ</button>
-      <button id="pickVideo" class="btn block">動画を選ぶ</button>
-    </div>
-
-    <div class="card logcard">
-      <div class="loghead"><h2>ログ</h2><button id="logCopy" class="btn small">全コピー</button></div>
       <div id="logHome"><div id="logBox" class="logbox" role="log" aria-live="polite"></div></div>
-    </div>
-
-    <div class="card">
-      <h2>取り込み履歴</h2>
-      <div id="captureList" class="list"></div>
     </div>
   </section>
 
