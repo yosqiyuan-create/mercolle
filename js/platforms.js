@@ -30,6 +30,19 @@ export const PLATFORMS = [
     url: 'https://auctions.yahoo.co.jp/search/search?p={q}',
     rules: { soldMark: 'text', soldWords: ['落札', '終了'], pricePrefer: ['落札', '現在'], skipWords: ['入札', '残り', '即決'] },
   },
+  // v1.12.0 お店のサイト。メルコレドロイドの中では、押すとドロイドが検索を開いて収集する（URL もドロイドが作る。ソフマップ・ゲオは Shift_JIS）
+  ...[
+    ['surugaya', '駿河屋', 'https://www.suruga-ya.jp/search?category=&search_word={q}&searchbox=1'],
+    ['bookoff', 'ブックオフ', 'https://shopping.bookoff.co.jp/search/keyword/{q}'],
+    ['hardoff', 'ハードオフ', 'https://netmall.hardoff.co.jp/search/?q={q}&s=7&exso=1'],
+    ['netoff', 'ネットオフ', 'https://www.netoff.co.jp/cmdtyallsearch/?cat=&cname=%E3%81%99%E3%81%B9%E3%81%A6%E3%81%AE%E3%82%AB%E3%83%86%E3%82%B4%E3%83%AA%E3%83%BC&word={q}'],
+    ['iosys', 'イオシス', 'https://iosys.co.jp/items?t=g&q={q}'],
+    ['sofmap', 'ソフマップ中古', 'https://www.sofmap.com/search_result_sp.aspx?keyword={q}&order_by=&dispcnt='],
+    ['geo', 'ゲオモバイル', 'https://ec.geo-online.co.jp/shop/goods/search.aspx?search=x&keyword0={q}&search=x&submit1=%91%97%90M&keyword={q}'],
+  ].map(([id, name, url]) => ({
+    id, name, short: name, url, shop: true,
+    rules: { soldMark: 'text', soldWords: ['品切れ', '在庫なし', '売り切れ', '販売終了', 'SOLD'], pricePrefer: [], skipWords: ['定価'] },
+  })),
 ];
 
 export const OTHER_ID = 'other';

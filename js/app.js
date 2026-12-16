@@ -229,8 +229,9 @@ if (!PF.allPlatforms().some(p => p.id === currentPf)) currentPf = 'mercari';
 
 function renderPlatforms() {
   const all = PF.allPlatforms();
-  $('pfButtons').style.setProperty('--n', all.length);
-  // 1列だけ：押すと選ぶだけ（色が付く）。検索は「開く」で、取り込み先もこの選択
+  // v1.12.0 サイトが12個になったので4列で折り返す
+  $('pfButtons').style.setProperty('--n', Math.min(all.length, 4));
+  // v1.12.0 押すと選んで（色が付く）、メルコレドロイドの中ではそのサイトの収集が始まる。ドロイドの外では検索を開く
   $('pfButtons').innerHTML = all.map(p => `<button class="btn pf${p.id === currentPf ? ' on' : ''}" role="radio" aria-checked="${p.id === currentPf}" data-pf="${p.id}">${esc(p.short).replace('ヤフーフリマ', 'ヤフー<wbr>フリマ')}</button>`).join('');
   updateOpenLink();
 }
@@ -247,7 +248,26 @@ function selectPf(id) {
   updateOpenLink();
 }
 $('keyword').addEventListener('input', updateOpenLink);
-$('pfButtons').addEventListener('click', ev => { const c = ev.target.closest('[data-pf]'); if (c) selectPf(c.dataset.pf); });
+// v1.12.0 メルコレドロイドの中か（ドロイドが window.MercolleDroid.collect を出している）
+function droidCollect() {
+  try { const d = window.MercolleDroid; return d && typeof d.collect === 'function' ? d : null; } catch (_) { return null; }
+}
+$('pfButtons').addEventListener('click', ev => {
+  const c = ev.target.closest('[data-pf]');
+  if (!c) return;
+  selectPf(c.dataset.pf);
+  const pf = PF.platformById(c.dataset.pf);
+  const word = $('keyword').value.trim();
+  if (!pf.url) { switchTab('settings'); $('otherName').focus(); toast('「その他」の名前と検索URLを登録してください'); return; }
+  if (!word) { $('keyword').focus(); toast('検索ワードを入れてください'); return; }
+  const url = PF.searchURL(pf, word);
+  const d = droidCollect();
+  // ドロイドへ押したサイトと検索ワードを渡す（ドロイドが開いて収集し、結果とログを出す）
+  if (d) { d.collect(pf.id, word, url); return; }
+  // ドロイドの外（iPhone・ブラウザ）や古いドロイドは、今までの「開く」と同じ動き（検索を開くだけ）
+  updateOpenLink();
+  $('openSearch').click();
+});
 $('openSearch').addEventListener('click', ev => {
   updateOpenLink();
   if (!PF.platformById(currentPf).url) { ev.preventDefault(); switchTab('settings'); $('otherName').focus(); toast('「その他」の名前と検索URLを登録してください'); }
