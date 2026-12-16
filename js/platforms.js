@@ -39,6 +39,8 @@ export const PLATFORMS = [
     ['iosys', 'イオシス', 'https://iosys.co.jp/items?t=g&q={q}'],
     ['sofmap', 'ソフマップ中古', 'https://www.sofmap.com/search_result_sp.aspx?keyword={q}&order_by=&dispcnt='],
     ['geo', 'ゲオモバイル', 'https://ec.geo-online.co.jp/shop/goods/search.aspx?search=x&keyword0={q}&search=x&submit1=%91%97%90M&keyword={q}'],
+    // v1.13.0 eBay：日本から出品されて売れた物（ドロイドは売れた物→販売中の2回に分けて集める）
+    ['ebay', 'eBay', 'https://www.ebay.com/sch/i.html?_nkw={q}&LH_Sold=1&LH_Complete=1&LH_LocatedIn=1&_salic=104'],
   ].map(([id, name, url]) => ({
     id, name, short: name, url, shop: true,
     rules: { soldMark: 'text', soldWords: ['品切れ', '在庫なし', '売り切れ', '販売終了', 'SOLD'], pricePrefer: [], skipWords: ['定価'] },
