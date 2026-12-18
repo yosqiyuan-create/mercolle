@@ -259,7 +259,8 @@ $('pfButtons').addEventListener('click', ev => {
   const pf = PF.platformById(c.dataset.pf);
   const word = $('keyword').value.trim();
   if (!pf.url) { switchTab('settings'); $('otherName').focus(); toast('「その他」の名前と検索URLを登録してください'); return; }
-  if (!word) { $('keyword').focus(); toast('検索ワードを入れてください'); return; }
+  // v1.14.0 eBay は検索ワードを使わない（ドロイドが日本から出品された物を分類ごとに広く集める）
+  if (!word && pf.id !== 'ebay') { $('keyword').focus(); toast('検索ワードを入れてください'); return; }
   const url = PF.searchURL(pf, word);
   const d = droidCollect();
   // ドロイドへ押したサイトと検索ワードを渡す（ドロイドが開いて収集し、結果とログを出す）
