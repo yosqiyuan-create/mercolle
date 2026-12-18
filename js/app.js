@@ -234,6 +234,7 @@ function renderPlatforms() {
   // v1.12.0 押すと選んで（色が付く）、メルコレドロイドの中ではそのサイトの収集が始まる。ドロイドの外では検索を開く
   $('pfButtons').innerHTML = all.map(p => `<button class="btn pf${p.id === currentPf ? ' on' : ''}" role="radio" aria-checked="${p.id === currentPf}" data-pf="${p.id}">${esc(p.short).replace('ヤフーフリマ', 'ヤフー<wbr>フリマ')}</button>`).join('');
   updateOpenLink();
+  updateKwRow();
 }
 function updateOpenLink() {
   const url = PF.searchURL(PF.platformById(currentPf), $('keyword').value.trim());
@@ -241,8 +242,14 @@ function updateOpenLink() {
   a.href = url || '#';
   a.toggleAttribute('target', !!url);
 }
+// v1.15.0 eBay は検索ワードを使わない：eBay を選んでいる間は検索ワードの段（入力欄と「開く」）を隠す
+function updateKwRow() {
+  const row = document.querySelector('.kwrow');
+  if (row) row.hidden = currentPf === 'ebay';
+}
 function selectPf(id) {
   currentPf = id;
+  updateKwRow();
   LS.set('platform', id);
   $('pfButtons').querySelectorAll('[data-pf]').forEach(c => { const on = c.dataset.pf === id; c.classList.toggle('on', on); c.setAttribute('aria-checked', on); });
   updateOpenLink();
